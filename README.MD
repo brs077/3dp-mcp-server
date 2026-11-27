@@ -26,24 +26,26 @@ powershell -ExecutionPolicy Bypass -File setup.ps1
 
 That's it. Start a new Claude Code session and ask it to create a model.
 
-## Tools (33)
+## Tools (38)
 
 ### Core
 | Tool | Description |
 |------|-------------|
-| `create_model` | Execute build123d code, auto-exports STL + STEP |
+| `create_model` | Execute build123d code (helper functions allowed), auto-exports STL + STEP |
 | `export_model` | Export to STL, STEP, or 3MF |
 | `measure_model` | Bounding box, volume, face/edge counts |
-| `analyze_printability` | Watertight check, thin wall detection, build volume fit |
+| `analyze_printability` | Solid check, measured minimum wall thickness, build volume fit for the active printer |
 | `list_models` | List all models in current session |
 | `get_model_code` | Retrieve the code used to create a model |
+| `delete_model` | Remove a model from the session, optionally with its files |
+| `set_printer` | Show or change the printer profile (build volume) used for fit checks |
 
 ### Transform & Combine
 | Tool | Description |
 |------|-------------|
 | `transform_model` | Scale, rotate, mirror, or translate a model |
 | `combine_models` | Boolean union, subtract, or intersect two models |
-| `import_model` | Import STL or STEP file from disk |
+| `import_model` | Import an STL, 3MF, STEP, or BREP file from disk |
 
 ### Modification
 | Tool | Description |
@@ -51,17 +53,20 @@ That's it. Start a new Claude Code session and ask it to create a model.
 | `shell_model` | Hollow out a model with optional open faces |
 | `split_model` | Split a model along a plane |
 | `add_text` | Emboss or deboss text onto a model face |
-| `create_threaded_hole` | Add threaded or heat-set insert holes (M2–M10) |
+| `create_threaded_hole` | Add threaded or heat-set insert holes (M2–M10) in any axis direction |
+| `fillet_model` | Round all, top, bottom, vertical, or horizontal edges |
+| `chamfer_model` | Bevel all, top, bottom, vertical, or horizontal edges |
 
 ### Analysis & Export
 | Tool | Description |
 |------|-------------|
-| `estimate_print` | Estimate filament usage, weight, and cost |
+| `estimate_print` | Rough estimate of filament usage, weight, cost, and print time |
 | `analyze_overhangs` | Find overhang faces needing support material |
-| `suggest_orientation` | Suggest optimal print orientation |
+| `suggest_orientation` | Rank the 6 axis-aligned print orientations |
 | `section_view` | Generate 2D cross-section as SVG |
-| `export_drawing` | Multi-view 2D technical drawing as SVG |
-| `split_model_by_color` | Split into separate STLs for multi-color printing |
+| `export_drawing` | Multi-view 2D technical drawing as SVG, hidden lines dashed |
+| `render_preview` | Shaded PNG preview from one or more views, returned as an image |
+| `split_model_by_color` | Split into per-filament STLs (surface slabs + rest) for multi-color printing |
 
 ### Utility
 | Tool | Description |
@@ -76,7 +81,7 @@ That's it. Start a new Claude Code session and ask it to create a model.
 | `create_enclosure` | Electronics enclosure with snap/screw lid and features |
 | `create_gear` | Involute spur gear (via bd_warehouse) |
 | `create_snap_fit` | Cantilever snap-fit joints |
-| `create_hinge` | Two-part pin hinge assembly |
+| `create_hinge` | Pin hinge: two leaves and a pin, with clearances |
 | `create_dovetail` | Male or female dovetail joints |
 | `generate_label` | 3D-printable label with text and optional QR code |
 
@@ -88,16 +93,32 @@ That's it. Start a new Claude Code session and ask it to create a model.
 ### Publishing
 | Tool | Description |
 |------|-------------|
-| `publish_github_release` | Upload STL/STEP to GitHub Releases (via `gh` CLI or API) |
+| `publish_github_release` | Upload STL/STEP/3MF to GitHub Releases (via `gh` CLI or API) |
 | `publish_thingiverse` | Create a Thing and upload STL to Thingiverse |
 | `publish_myminifactory` | Create object and upload STL to MyMiniFactory |
 | `publish_cults3d` | Create listing on Cults3D via GraphQL API |
+
+See [TOOLS.md](TOOLS.md) for parameters, examples, and response formats.
+
+## Printer Profile
+
+Build-volume checks default to the Bambu Lab X1C (256 x 256 x 256 mm). To use another printer, set the `THREEDP_PRINTER` environment variable to a preset (`bambu_x1c`, `bambu_p1s`, `bambu_a1`, `bambu_a1_mini`, `prusa_mk4`, `prusa_mini`, `ender3`, `voron_2.4_350`), or call the `set_printer` tool during a session — it also accepts a custom `[x, y, z]` build volume.
 
 ## Requirements
 
 - Python 3.11+
 - macOS (tested on Apple Silicon) or Windows 11
 - Claude Code CLI
+- Python dependencies are listed in `requirements.txt` with capped version ranges, so a new major release of `mcp` or `build123d` cannot break an install
+
+## Development
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest tests
+```
+
+The tests run every tool except the network calls of the search and publish tools, which need credentials.
 
 ## Uninstall
 
