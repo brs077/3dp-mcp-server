@@ -91,7 +91,7 @@ if ($LASTEXITCODE -ne 0) {
 
 # --- Verify MCP ---
 Write-Host "Verifying MCP..."
-& $VenvPython -c "from mcp.server.fastmcp import FastMCP; print('[OK] MCP server framework works')"
+& $VenvPython -c "from mcp.server.mcpserver import MCPServer; print('[OK] MCP server framework works')"
 if ($LASTEXITCODE -ne 0) {
     Write-Host "[ERROR] MCP verification failed." -ForegroundColor Red
     exit 1

@@ -44,7 +44,7 @@ echo "Verifying build123d..."
 python3 -c "from build123d import Box; b = Box(10,10,10); print(f'[OK] build123d works — test cube volume: {b.volume:.1f} mm³')"
 
 echo "Verifying MCP..."
-python3 -c "from mcp.server.fastmcp import FastMCP; print('[OK] MCP server framework works')"
+python3 -c "from mcp.server.mcpserver import MCPServer; print('[OK] MCP server framework works')"
 
 mkdir -p "$SCRIPT_DIR/outputs"
 

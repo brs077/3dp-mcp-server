@@ -6,9 +6,9 @@ import math
 import os
 import traceback
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 
-mcp = FastMCP("3dp-mcp-server")
+mcp = MCPServer("3dp-mcp-server")
 
 _models: dict[str, dict] = {}
 
