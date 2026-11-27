@@ -4,6 +4,10 @@ Complete documentation for all 38 MCP tools provided by `3dp-mcp-server`.
 
 **Conventions used throughout:**
 - Every tool returns a JSON string. Failures return `{"success": false, "error": "..."}` (plus a `traceback` for unexpected errors).
+- **Sides are named the same way everywhere** (text faces, open faces, color slabs, preview and drawing views): `top`/`bottom` = +Z/-Z, `front`/`back` = -Y/+Y, `right`/`left` = +X/-X. The `"front"` view looks at the `"front"` face.
+- **List and object parameters** (`operations`, `position`, `open_faces`, `plane`, `views`, `model_names`, `features`, `assignments`, `params`, `size`, `formats`, `tags`, `build_volume`) take native JSON values. A JSON string of the same value (e.g. `"[\"top\"]"`) is still accepted.
+- **Model names** are 1-64 characters of letters, digits, `_`, `-` and `.`, starting with a letter or digit. Anything else is rejected, because names become directory names.
+- The server also sends a short usage guide to MCP clients on connect, and marks its read-only, destructive (`delete_model`) and publishing tools with MCP annotations.
 - `bbox` is always `{"min": [x, y, z], "max": [x, y, z], "size": [x, y, z]}` in mm; `volume` is in mm3.
 - Files are written to `outputs/<name>/` (for example `outputs/bracket/bracket.stl`).
 
@@ -28,11 +32,11 @@ Complete documentation for all 38 MCP tools provided by `3dp-mcp-server`.
 
 Execute build123d Python code to create a 3D model. Automatically exports STL and STEP files on success.
 
-Your code must assign the final shape to a variable called `result`. The import `from build123d import *` is auto-prepended if not already present.
+Your code must assign the final shape to a variable called `result`. The import `from build123d import *` is auto-prepended if not already present. `result` may also be a builder (e.g. the `BuildPart` object itself); anything that is not a shape is an error. Reusing a name replaces that model.
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `name` | string | *required* | Unique name for the model (used to reference it in other tools) |
+| `name` | string | *required* | Name for the model: letters, digits, `_`, `-`, `.` (used to reference it in other tools and for file names) |
 | `code` | string | *required* | build123d Python code. Must assign final shape to `result` |
 
 **Example usage:**
@@ -66,7 +70,10 @@ Your code must assign the final shape to a variable called `result`. The import 
 - Always assign your final geometry to `result`.
 - You can use any build123d API: `BuildPart`, `BuildSketch`, `extrude`, `fillet`, `chamfer`, etc.
 - Helper functions are fine: code runs in a single namespace, so functions you define can use the build123d imports.
-- If your code errors, the full traceback is returned so you can fix and retry.
+- If your code raises, the response points at the failing line of *your* code instead of a traceback:
+  ```json
+  { "success": false, "error": "AttributeError: 'Box' object has no attribute 'nope'", "line": 2, "code_line": "result = x.nope()" }
+  ```
 
 ---
 
@@ -138,7 +145,7 @@ Return precise measurements for a model including bounding box, volume, surface 
 
 ### `analyze_printability`
 
-Check whether a model is suitable for FDM 3D printing on the active printer profile. Evaluates volume, solid count, face count, fit in the printer's build volume, and the **measured** minimum wall thickness (a ray is cast inward from each face to the opposite wall).
+Check whether a model is suitable for FDM 3D printing on the active printer profile. Evaluates geometry validity, volume, solid count, face count, fit in the printer's build volume, and the **measured** minimum wall thickness (a ray is cast inward from each face to the opposite wall). Overhangs are a separate check: see `analyze_overhangs`.
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
@@ -165,7 +172,9 @@ Check whether a model is suitable for FDM 3D printing on the active printer prof
   "issues": [
     "Thin wall: 0.5mm near [0.0, -14.75, 0.0] (minimum 1.0mm)"
   ],
+  "warnings": [],
   "checks": {
+    "valid_geometry": true,
     "volume_mm3": 2204.0,
     "solid_count": 1,
     "dimensions_mm": [40.0, 30.0, 20.0],
@@ -181,6 +190,7 @@ Check whether a model is suitable for FDM 3D printing on the active printer prof
 
 **Tips:**
 - `verdict` is `"PRINTABLE"` when `issues` is empty, otherwise `"REVIEW NEEDED"`.
+- `warnings` do not change the verdict; they are things to double-check. The main one is a model made of several separate solids: expected for a packed plate, but on a single part it means a feature is floating and not attached.
 - The build-volume check uses the active printer profile. Change it with `set_printer`, or set the `THREEDP_PRINTER` environment variable (default `bambu_x1c`).
 - If the part only fits when turned, the issue says "fits if rotated"; if it fits in no axis-aligned orientation, split it with `split_model`.
 - The wall check is a sampled estimate. `wall_check_complete` is `false` when the model has more faces than the ray budget, in which case some faces were not measured.
@@ -291,7 +301,7 @@ Show or change the printer profile that `analyze_printability` checks build-volu
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `profile` | string | `""` | Preset name: `bambu_x1c`, `bambu_p1s`, `bambu_a1`, `bambu_a1_mini`, `prusa_mk4`, `prusa_mini`, `ender3`, `voron_2.4_350` |
-| `build_volume` | string (JSON) | `""` | `[x, y, z]` in mm for a custom printer; overrides the preset's volume |
+| `build_volume` | list | `""` | `[x, y, z]` in mm for a custom printer; overrides the preset's volume |
 
 **Example usage:**
 
@@ -322,7 +332,7 @@ Show or change the printer profile that `analyze_printability` checks build-volu
 
 **Tips:**
 - The setting lasts for the server session. To change the default permanently, set the `THREEDP_PRINTER` environment variable to a preset name (default `bambu_x1c`).
-- For a printer without a preset, pass only `build_volume`, e.g. `"[300, 300, 400]"`.
+- For a printer without a preset, pass only `build_volume`, e.g. `[300, 300, 400]`.
 
 ---
 
@@ -330,22 +340,23 @@ Show or change the printer profile that `analyze_printability` checks build-volu
 
 ### `transform_model`
 
-Apply spatial transformations to a model. The `operations` parameter is a JSON string containing a single operation dict or a list of operation dicts applied in order.
+Apply spatial transformations to a model. The `operations` parameter is a single operation dict or a list of operation dicts applied in order.
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `name` | string | *required* | Name for the new transformed model |
 | `source_name` | string | *required* | Name of the existing model to transform |
-| `operations` | string (JSON) | *required* | Transformation operations (see below) |
+| `operations` | object or list | *required* | Transformation operations (see below) |
 
 **Operation keys:**
 
 | Key | Value | Description |
 |-----|-------|-------------|
-| `"scale"` | `float` or `[x, y, z]` | Uniform or per-axis scale factor |
-| `"rotate"` | `[rx, ry, rz]` | Rotation in degrees around X, Y, Z axes |
+| `"scale"` | `float` or `[x, y, z]` | Uniform or per-axis scale factor, about the origin |
+| `"rotate"` | `[rx, ry, rz]` | Rotation in degrees around the X, Y, Z axes through the origin |
 | `"mirror"` | `"XY"`, `"XZ"`, or `"YZ"` | Mirror across a plane |
 | `"translate"` | `[x, y, z]` | Translation in mm |
+| `"place_on_bed"` | `true` | Centre the model on X/Y and rest its lowest point on Z=0 |
 
 **Example usage (multiple operations):**
 
@@ -355,7 +366,7 @@ Apply spatial transformations to a model. The `operations` parameter is a JSON s
   "arguments": {
     "name": "bracket_rotated",
     "source_name": "bracket",
-    "operations": "[{\"rotate\": [0, 0, 45]}, {\"translate\": [10, 0, 0]}]"
+    "operations": [{"rotate": [0, 0, 45]}, {"translate": [10, 0, 0]}]
   }
 }
 ```
@@ -368,7 +379,7 @@ Apply spatial transformations to a model. The `operations` parameter is a JSON s
   "arguments": {
     "name": "bracket_small",
     "source_name": "bracket",
-    "operations": "{\"scale\": 0.5}"
+    "operations": {"scale": 0.5}
   }
 }
 ```
@@ -388,8 +399,9 @@ Apply spatial transformations to a model. The `operations` parameter is a JSON s
 **Tips:**
 - Operations are applied sequentially when given as a list. Order matters: rotating then translating differs from translating then rotating.
 - Non-uniform scale uses an `[x, y, z]` array, e.g., `[1.0, 1.0, 2.0]` to double the height.
-- Each operation is a dict keyed by the operation name, e.g. `{"scale": 2.0}`. Any other key (such as `{"type": "scale", "value": 2.0}`) is rejected with an error rather than silently ignored.
-- To apply a rotation from `suggest_orientation`, pass `{"rotate": <rotation>}`.
+- Each operation is a dict keyed by the operation name, e.g. `{"scale": 2.0}`. Any other key (such as `{"type": "scale", "value": 2.0}`) is rejected with an error rather than silently ignored, as is an empty list.
+- Scaling and rotating happen about the origin, so a model that sits away from the origin moves as well. Finish with `{"place_on_bed": true}` to bring it back.
+- To apply a rotation from `suggest_orientation`, pass `[{"rotate": <rotation>}, {"place_on_bed": true}]`.
 
 ---
 
@@ -471,6 +483,9 @@ Import an external 3D model file into the server session. Supports STL, 3MF, STE
 }
 ```
 
+**Tips:**
+- A path that does not exist returns `{"success": false, "error": "File not found: <path>"}`.
+
 ---
 
 ## Modification
@@ -484,7 +499,7 @@ Hollow out a solid model, optionally removing faces to create openings.
 | `name` | string | *required* | Name for the new shelled model |
 | `source_name` | string | *required* | Name of the existing model to shell |
 | `thickness` | float | `2.0` | Wall thickness in mm |
-| `open_faces` | string (JSON) | `"[]"` | JSON list of face directions to remove: `"top"`, `"bottom"`, `"front"`, `"back"`, `"left"`, `"right"` |
+| `open_faces` | list | `"[]"` | Sides to leave open: `"top"`/`"bottom"` (+Z/-Z), `"front"`/`"back"` (-Y/+Y), `"right"`/`"left"` (+X/-X) |
 
 **Example usage:**
 
@@ -495,7 +510,7 @@ Hollow out a solid model, optionally removing faces to create openings.
     "name": "box_shell",
     "source_name": "box",
     "thickness": 1.5,
-    "open_faces": "[\"top\"]"
+    "open_faces": ["top"]
   }
 }
 ```
@@ -518,6 +533,7 @@ Hollow out a solid model, optionally removing faces to create openings.
 - Shelling with no open faces creates a fully enclosed hollow object (useful for lightweight parts).
 - Opening the top face is common for creating enclosures, trays, and cups.
 - The wall is added inward, so the outer dimensions do not change.
+- A `thickness` of 0 or less, or one so large that no cavity would remain (twice the thickness reaches the model's smallest dimension), returns an error that says so.
 
 ---
 
@@ -529,7 +545,7 @@ Split a model along a plane into two halves.
 |-----------|------|---------|-------------|
 | `name` | string | *required* | Base name for the split result(s) |
 | `source_name` | string | *required* | Name of the existing model to split |
-| `plane` | string | `"XY"` | Split plane: `"XY"`, `"XZ"`, `"YZ"`, or JSON `'{"axis":"Z","offset":10.5}'` for an offset plane |
+| `plane` | string or object | `"XY"` | `"XY"`, `"XZ"` or `"YZ"` to cut through the origin, or `{"axis": "Z", "offset": 10.5}` to cut perpendicular to an axis at that coordinate |
 | `keep` | string | `"both"` | Which half to keep: `"above"`, `"below"`, or `"both"` |
 
 **Example usage (keep both halves with offset):**
@@ -540,7 +556,7 @@ Split a model along a plane into two halves.
   "arguments": {
     "name": "housing_split",
     "source_name": "housing",
-    "plane": "{\"axis\": \"Z\", \"offset\": 15.0}",
+    "plane": {"axis": "Z", "offset": 15.0},
     "keep": "both"
   }
 }
@@ -552,7 +568,7 @@ Split a model along a plane into two halves.
 {
   "success": true,
   "source": "housing",
-  "plane": "{\"axis\": \"Z\", \"offset\": 15.0}",
+  "plane": {"axis": "Z", "offset": 15.0},
   "keep": "both",
   "results": {
     "housing_split_above": {
@@ -570,19 +586,21 @@ Split a model along a plane into two halves.
 **Tips:**
 - When `keep` is `"both"`, two models are created: `<name>_above` and `<name>_below`. With `"above"` or `"below"` the single result is stored as `<name>`.
 - Use an offset plane to split at a specific Z height, e.g., to separate a lid from a base.
+- The model can be anywhere; it does not need to be near the origin.
+- The cut must pass through the model. If it misses (for example `"XY"` on a model that sits entirely above Z=0), the tool returns an error giving the range the model spans on that axis.
 
 ---
 
 ### `add_text`
 
-Emboss (raised) or deboss (cut into) text on a face of a model.
+Emboss (raised) or deboss (cut into) text on a face of a model. The text is centred on the outermost face of the chosen side and reads upright, left to right, when viewed from that side (Z up on the side faces, +Y up on top and bottom).
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `name` | string | *required* | Name for the new model with text |
 | `source_name` | string | *required* | Name of the existing model |
 | `text` | string | *required* | Text string to apply |
-| `face` | string | `"top"` | Target face: `"top"`, `"bottom"`, `"front"`, `"back"`, `"left"`, `"right"` |
+| `face` | string | `"top"` | Side: `"top"`/`"bottom"` (+Z/-Z), `"front"`/`"back"` (-Y/+Y), `"right"`/`"left"` (+X/-X) |
 | `font_size` | float | `10` | Font size in mm |
 | `depth` | float | `1.0` | Depth/height of text in mm |
 | `font` | string | `"Arial"` | Font family name |
@@ -623,6 +641,7 @@ Emboss (raised) or deboss (cut into) text on a face of a model.
 
 **Tips:**
 - Debossed text (`emboss: false`) is more durable and easier to print than raised text.
+- Check the result with `render_preview` using the view of the same name (text on `"front"` shows in the `"front"` view).
 - Font availability depends on fonts installed on the host system; if the named font is missing, a system fallback font is used.
 
 ---
@@ -635,7 +654,7 @@ Add a threaded hole (tap drill or heat-set insert) to a model. `position` is the
 |-----------|------|---------|-------------|
 | `name` | string | *required* | Name for the new model |
 | `source_name` | string | *required* | Name of the existing model |
-| `position` | string (JSON) | *required* | Centre of the hole's opening, on the model surface, as `[x, y, z]` |
+| `position` | list | *required* | Centre of the hole's opening, on the model surface, as `[x, y, z]` |
 | `thread_spec` | string | `"M3"` | Metric thread size: `M2` through `M10` |
 | `depth` | float | `10` | Hole depth in mm, measured from the opening |
 | `insert` | bool | `False` | If `True`, uses heat-set insert drill diameter instead of tap drill |
@@ -662,7 +681,7 @@ Add a threaded hole (tap drill or heat-set insert) to a model. `position` is the
   "arguments": {
     "name": "bracket_m3",
     "source_name": "bracket",
-    "position": "[15, 0, 7.5]",
+    "position": [15, 0, 7.5],
     "thread_spec": "M3",
     "depth": 8,
     "insert": true
@@ -800,8 +819,8 @@ Estimate print material usage, weight, filament length, cost, and print time for
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `name` | string | *required* | Name of an existing model |
-| `infill_percent` | int | `15` | Infill percentage (0-100) |
-| `layer_height` | float | `0.2` | Layer height in mm |
+| `infill_percent` | float | `15` | Infill percentage; must be 0-100 |
+| `layer_height` | float | `0.2` | Layer height in mm; must be 0.04-1.0 |
 | `material` | string | `"PLA"` | Material: `"PLA"`, `"PETG"`, `"ABS"`, `"ASA"`, `"TPU"`, `"Nylon"` (case-insensitive) |
 | `cost_per_kg` | float | `20.0` | Filament price in USD per kg |
 
@@ -941,7 +960,7 @@ Automatically evaluate print orientations and rank them. Tests the 6 axis-aligne
 ```
 
 **Tips:**
-- After choosing an orientation, apply it with `transform_model`: `{"rotate": <rotation>}`.
+- After choosing an orientation, apply it with `transform_model`: `[{"rotate": <rotation>}, {"place_on_bed": true}]`.
 - `top_candidates` contains all 6 orientations, best first (shortened above). Score = overhang area - 2 x bed contact area + 0.5 x height.
 - Only axis-aligned orientations are tested; a part that prints best tilted will not be found.
 - Lower overhang area and greater bed contact generally mean better print quality and less wasted support material.
@@ -1003,7 +1022,7 @@ Generate a multi-view technical drawing as an SVG. The views are laid out left t
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `name` | string | *required* | Name of an existing model |
-| `views` | string (JSON) | `'["front","top","right"]'` | JSON list of views: `"front"`, `"back"`, `"right"`, `"left"`, `"top"`, `"bottom"`, `"iso"`, `"iso_back"` |
+| `views` | list | `["front","top","right"]` | Views: `"front"` (from -Y), `"back"` (from +Y), `"right"` (from +X), `"left"` (from -X), `"top"`, `"bottom"`, `"iso"`, `"iso_back"` |
 | `page_size` | string | `"A4"` | `"A4"` or `"A3"` (landscape); sets the width the views are scaled to fit |
 
 **Example usage:**
@@ -1013,7 +1032,7 @@ Generate a multi-view technical drawing as an SVG. The views are laid out left t
   "name": "export_drawing",
   "arguments": {
     "name": "bracket",
-    "views": "[\"front\", \"top\", \"right\", \"iso\"]",
+    "views": ["front", "top", "right", "iso"],
     "page_size": "A4"
   }
 }
@@ -1045,7 +1064,7 @@ Render a shaded PNG preview of a model so its shape can be checked visually. The
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `name` | string | *required* | Name of an existing model |
-| `views` | string (JSON) | `'["iso"]'` | JSON list of views, rendered side by side in the order given: `"iso"` (from front-right-top), `"iso_back"` (from back-left-top), `"front"`, `"back"`, `"left"`, `"right"`, `"top"`, `"bottom"` |
+| `views` | list | `["iso"]` | Views, rendered side by side in the order given: `"iso"` (from front-right-top), `"iso_back"` (from back-left-top), `"front"` (from -Y), `"back"` (from +Y), `"left"` (from -X), `"right"` (from +X), `"top"`, `"bottom"` |
 | `size_px` | int | `600` | Width and height of each view in pixels (100-2000) |
 
 **Example usage:**
@@ -1055,7 +1074,7 @@ Render a shaded PNG preview of a model so its shape can be checked visually. The
   "name": "render_preview",
   "arguments": {
     "name": "bracket",
-    "views": "[\"iso\", \"iso_back\", \"top\"]",
+    "views": ["iso", "iso_back", "top"],
     "size_px": 500
   }
 }
@@ -1090,7 +1109,7 @@ Split a model into separate STL files for multi-material/multi-color printing (e
 |-----------|------|---------|-------------|
 | `name` | string | *required* | Base name for the output files |
 | `source_name` | string | *required* | Name of the existing model |
-| `assignments` | string (JSON) | *required* | JSON list of face-color-filament assignments (see below) |
+| `assignments` | list | *required* | List of face-color-filament assignments (see below) |
 
 **Assignment format:**
 
@@ -1098,7 +1117,7 @@ Each entry in the list is an object with:
 
 | Key | Type | Description |
 |-----|------|-------------|
-| `faces` | string | Side to take the slab from (`"top"`, `"bottom"`, `"front"`, `"back"`, `"left"`, `"right"`) or `"rest"` for all remaining material |
+| `faces` | string | Side to take the slab from: `"top"`/`"bottom"` (+Z/-Z), `"front"`/`"back"` (-Y/+Y), `"right"`/`"left"` (+X/-X), or `"rest"` for all remaining material |
 | `depth` | float | Slab thickness in mm (default `0.8`); ignored for `"rest"` |
 | `color` | string | Hex color code (for reference/preview) |
 | `filament` | int | Filament/extruder index (0-based) |
@@ -1111,7 +1130,10 @@ Each entry in the list is an object with:
   "arguments": {
     "name": "label_box",
     "source_name": "labeled_box",
-    "assignments": "[{\"faces\": \"top\", \"color\": \"#FF0000\", \"filament\": 1, \"depth\": 1.0}, {\"faces\": \"rest\", \"color\": \"#FFFFFF\", \"filament\": 0}]"
+    "assignments": [
+      {"faces": "top", "color": "#FF0000", "filament": 1, "depth": 1.0},
+      {"faces": "rest", "color": "#FFFFFF", "filament": 0}
+    ]
   }
 }
 ```
@@ -1149,7 +1171,7 @@ Each entry in the list is an object with:
 - Import the STL files into Bambu Studio together, as one object with multiple parts (or PrusaSlicer with MMU), and assign each part to its filament slot.
 - `"rest"` must be the last assignment. An assignment that selects no material is an error.
 - Give each assignment a different `filament` number; the number is part of the file and model name.
-- `"front"` is the +Y side and `"back"` the -Y side, matching `add_text` and `shell_model`.
+- `"front"` is the -Y side and `"back"` the +Y side, matching `add_text`, `shell_model` and the preview views.
 - For embossed text in a second color, set `depth` to the text height so the slab contains just the raised text.
 
 ---
@@ -1218,7 +1240,7 @@ Arrange multiple models on the XY build plane with padding between them, alignin
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `name` | string | *required* | Name for the packed arrangement |
-| `model_names` | string (JSON) | *required* | JSON list of model names to pack |
+| `model_names` | list | *required* | Names of the models to pack. Orient each part first |
 | `padding` | float | `5.0` | Minimum gap between models in mm |
 
 **Example usage:**
@@ -1228,7 +1250,7 @@ Arrange multiple models on the XY build plane with padding between them, alignin
   "name": "pack_models",
   "arguments": {
     "name": "print_plate",
-    "model_names": "[\"bracket\", \"knob\", \"spacer\"]",
+    "model_names": ["bracket", "knob", "spacer"],
     "padding": 8.0
   }
 }
@@ -1302,8 +1324,8 @@ Generate a parametric two-part enclosure (body + lid) with optional features. Cr
 | `inner_depth` | float | *required* | Interior depth in mm |
 | `inner_height` | float | *required* | Interior height in mm |
 | `wall` | float | `2.0` | Wall thickness in mm |
-| `lid_type` | string | `"snap"` | `"snap"` (friction-fit lid with an alignment ridge) or `"screw"` (flat lid with four M2.5 clearance holes). Any other value is an error |
-| `features` | string (JSON) | `"[]"` | JSON list of features: `"vent_slots"` (back wall), `"screw_posts"` (four M2.5 posts), `"cable_hole"` (6mm, front wall) |
+| `lid_type` | string | `"snap"` | `"snap"` (friction-fit lid with an alignment ridge) or `"screw"` (flat lid with four M2.5 clearance holes; screw posts are added automatically). Any other value is an error |
+| `features` | list | `"[]"` | Features: `"vent_slots"` (back wall, +Y), `"cable_hole"` (6mm, front wall, -Y), `"screw_posts"` (four corner posts reaching the lid, drilled for self-tapping M2.5 screws). An unknown feature is an error |
 
 **Example usage:**
 
@@ -1317,7 +1339,7 @@ Generate a parametric two-part enclosure (body + lid) with optional features. Cr
     "inner_height": 25,
     "wall": 2.5,
     "lid_type": "screw",
-    "features": "[\"vent_slots\", \"cable_hole\", \"screw_posts\"]"
+    "features": ["vent_slots", "cable_hole"]
   }
 }
 ```
@@ -1346,9 +1368,10 @@ Generate a parametric two-part enclosure (body + lid) with optional features. Cr
 ```
 
 **Tips:**
-- The body is open at the top with a 2mm alignment lip (so its bbox is 2mm taller than `outer_dimensions`). The lid is modelled flat on the bed, ready to print.
-- The `"snap"` lid has a ridge that sits inside the body's lip with 0.2mm clearance for a friction fit.
-- The `"screw"` lid has four M2.5 clearance holes (3mm) positioned over the `"screw_posts"`; request both together. The posts have 2.5mm pilot holes for self-tapping M2.5 screws.
+- The body sits on Z=0, centred on X/Y, open at the top with a 2mm alignment lip (so its bbox is 2mm taller than `outer_dimensions`). The lid is modelled exterior face down, which is how it prints; flip it over to close the box.
+- The `"snap"` lid has a ridge that sits inside the body's lip with 0.2mm clearance. It is a friction fit; nothing latches.
+- The `"screw"` lid has four M2.5 clearance holes (2.9mm). `"screw_posts"` are added automatically with it, as the example response shows. The posts are 6mm in diameter, reach the underside of the lid, and have 2.05mm pilot holes so a self-tapping M2.5 screw cuts its own thread.
+- The posts occupy the interior corners (about 7mm each way); allow for that when sizing the interior around a board.
 - Vent slots are cut through the back (+Y) wall and the 6mm cable hole through the front (-Y) wall.
 
 ---
@@ -1395,7 +1418,7 @@ Generate an involute spur gear using the bd_warehouse library. The `bd_warehouse
   "outer_diameter": 39.0,
   "thickness": 8.0,
   "bore": 5.0,
-  "bbox": { "min": [-19.5, -19.5, 0.0], "max": [19.5, 19.5, 8.0], "size": [39.0, 39.0, 8.0] },
+  "bbox": { "min": [-19.5, -19.5, -4.0], "max": [19.5, 19.5, 4.0], "size": [39.0, 39.0, 8.0] },
   "volume": 7650.3
 }
 ```
@@ -1403,20 +1426,21 @@ Generate an involute spur gear using the bd_warehouse library. The `bd_warehouse
 **Tips:**
 - Two meshing gears must share the same module and pressure angle.
 - Pitch diameter = module x teeth. Use this to calculate center-to-center distance between mating gears.
+- The gear is centred on the origin with its axis along Z, so it spans Z = +/- thickness/2. Use `transform_model` with `{"place_on_bed": true}` before exporting.
 
 ---
 
 ### `create_snap_fit`
 
-Generate a cantilever snap-fit clip for joining two parts.
+Generate a cantilever snap-fit clip for joining two parts. The beam stands along +Z on a small base tab, with the hook facing +X at the tip.
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `name` | string | *required* | Name for the snap-fit model |
 | `snap_type` | string | `"cantilever"` | Snap-fit type (currently `"cantilever"`) |
-| `params` | string (JSON) | `"{}"` | JSON object with dimensional parameters |
+| `params` | object | `"{}"` | Dimensional parameters |
 
-**Parameters (in the `params` JSON):**
+**Parameters (in `params`):**
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
@@ -1434,7 +1458,7 @@ Generate a cantilever snap-fit clip for joining two parts.
   "arguments": {
     "name": "clip",
     "snap_type": "cantilever",
-    "params": "{\"beam_length\": 12, \"beam_width\": 6, \"beam_thickness\": 1.5, \"hook_depth\": 1.2}"
+    "params": {"beam_length": 12, "beam_width": 6, "beam_thickness": 1.5, "hook_depth": 1.2}
   }
 }
 ```
@@ -1455,6 +1479,7 @@ Generate a cantilever snap-fit clip for joining two parts.
 **Tips:**
 - Use `combine_models` to attach the snap-fit to your enclosure body.
 - Print the beam along its length (not bridging) for maximum strength.
+- There is no clearance parameter: the clip is a single part. Leave clearance in the slot or ledge you design for it to catch on.
 
 ---
 
@@ -1466,9 +1491,9 @@ Generate a pin hinge. Creates three models: `<name>_leaf_a`, `<name>_leaf_b` and
 |-----------|------|---------|-------------|
 | `name` | string | *required* | Base name (produces `<name>_leaf_a`, `<name>_leaf_b` and `<name>_pin`) |
 | `hinge_type` | string | `"pin"` | Hinge type (currently `"pin"`) |
-| `params` | string (JSON) | `"{}"` | JSON object with dimensional parameters |
+| `params` | object | `"{}"` | Dimensional parameters |
 
-**Parameters (in the `params` JSON):**
+**Parameters (in `params`):**
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
@@ -1487,7 +1512,7 @@ Generate a pin hinge. Creates three models: `<name>_leaf_a`, `<name>_leaf_b` and
   "arguments": {
     "name": "lid_hinge",
     "hinge_type": "pin",
-    "params": "{\"width\": 40, \"leaf_length\": 25, \"pin_diameter\": 3, \"clearance\": 0.3, \"barrel_count\": 5}"
+    "params": {"width": 40, "leaf_length": 25, "pin_diameter": 3, "clearance": 0.3, "barrel_count": 5}
   }
 }
 ```
@@ -1531,7 +1556,7 @@ Generate a dovetail joint (male or female half) for interlocking two parts.
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `name` | string | *required* | Name for the dovetail model |
-| `dovetail_type` | string | `"male"` | `"male"` (trapezoidal protrusion) or `"female"` (cavity in a block) |
+| `dovetail_type` | string | `"male"` | `"male"` (trapezoidal protrusion) or `"female"` (cavity in a block). Any other value is an error |
 | `width` | float | `20` | Width of the dovetail in mm |
 | `height` | float | `10` | Height of the dovetail in mm |
 | `depth` | float | `15` | Depth (slide length) in mm |
@@ -1588,7 +1613,7 @@ Generate a dovetail joint (male or female half) for interlocking two parts.
 
 **Tips:**
 - Always create the male and female parts with the same `width`, `height`, `depth`, and `angle` so they mate correctly.
-- The profile is drawn in XY (narrow `width` at Y=0, widening with height) and extruded `depth` mm along Z. For the female part the returned `height` includes the clearance.
+- The profile is drawn in XY (narrow `width` at Y=0, widening with height) and extruded `depth` mm along Z. The returned `height` is the height you requested for both types; the female slot itself is cut `clearance` deeper and wider.
 - The `clearance` on the female part ensures a sliding fit. Increase for looser tolerance.
 - Use `combine_models` (subtract) to cut a dovetail slot into an existing part.
 
@@ -1596,14 +1621,14 @@ Generate a dovetail joint (male or female half) for interlocking two parts.
 
 ### `generate_label`
 
-Create a flat label plate with embossed text, optionally including a QR code. Automatically exports an STL. Without a QR code the text is centred on the plate; with one, the QR code sits at the right and the text is centred in the space to its left.
+Create a flat label plate with embossed text, optionally including a QR code. Automatically exports an STL. Without a QR code the text is centred on the plate; with one, the QR code sits at the right and the text is centred in the space to its left. If the text would not fit within the plate (2mm margins), the font size is reduced until it does.
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `name` | string | *required* | Name for the label model |
 | `text` | string | *required* | Text to emboss on the label |
-| `size` | string (JSON) | `"[60,20,2]"` | Label dimensions as `[width, height, thickness]` in mm |
-| `font_size` | float | `8` | Font size for the text in mm |
+| `size` | list | `[60, 20, 2]` | Label dimensions as `[width, height, thickness]` in mm |
+| `font_size` | float | `8` | Font size for the text in mm; reduced automatically if the text would not fit |
 | `qr_data` | string | `""` | Data to encode as a QR code (empty string = no QR code) |
 
 **Example usage:**
@@ -1614,7 +1639,7 @@ Create a flat label plate with embossed text, optionally including a QR code. Au
   "arguments": {
     "name": "asset_tag",
     "text": "SN-00421",
-    "size": "[70, 25, 2]",
+    "size": [70, 25, 2],
     "font_size": 10,
     "qr_data": "https://inventory.example.com/asset/421"
   }
@@ -1629,6 +1654,10 @@ Create a flat label plate with embossed text, optionally including a QR code. Au
   "name": "asset_tag",
   "text": "SN-00421",
   "size_mm": [70, 25, 2],
+  "font_size_used": 6.35,
+  "warnings": [
+    "Text did not fit at 10mm; font size reduced to 6.35mm. Use a larger `size` to keep the requested font size."
+  ],
   "has_qr": true,
   "stl_path": "/path/to/outputs/asset_tag/asset_tag.stl",
   "bbox": { "min": [-35.0, -12.5, 0.0], "max": [35.0, 12.5, 2.6], "size": [70.0, 25.0, 2.6] },
@@ -1638,7 +1667,7 @@ Create a flat label plate with embossed text, optionally including a QR code. Au
 
 **Tips:**
 - Text is embossed 0.6mm above the base plate surface.
-- The QR code is `min(0.8 x height, 0.3 x width)` square at the right of the label; keep the label wide enough, and the text short enough, to fit both.
+- The QR code is `min(0.8 x height, 0.3 x width)` square at the right of the label. `font_size_used` reports the size actually used; when it is lower than requested, `warnings` says so (and also warns if the text ends up under 3mm tall, which prints poorly). `warnings` is empty when the text fits.
 - QR code generation requires the `qrcode` Python package (`pip install qrcode`); if it is missing the tool returns an error rather than silently omitting the code.
 - Check the result with `render_preview` using the `"top"` view.
 - Print with a color change at the text layer height for high-contrast labels, or use the multi-material workflow via `split_model_by_color`.
@@ -1717,7 +1746,7 @@ Upload model files to GitHub Releases as release assets.
 | `repo` | string | Yes | — | GitHub repo in `owner/repo` format |
 | `tag` | string | Yes | — | Release tag (e.g. `v1.0.0`) |
 | `description` | string | No | `""` | Release description/notes |
-| `formats` | string | No | `'["stl", "step"]'` | JSON list of formats to upload: `stl`, `step`, `3mf` |
+| `formats` | list | No | `["stl", "step"]` | Formats to upload: `stl`, `step`, `3mf` |
 | `draft` | bool | No | `false` | Create as draft release |
 
 **Authentication:** Uses `gh` CLI (preferred) or `GITHUB_TOKEN` environment variable.
@@ -1755,7 +1784,7 @@ Create a Thing on Thingiverse and upload the STL file.
 | `name` | string | Yes | — | Model name (must exist in current session) |
 | `title` | string | Yes | — | Thing title on Thingiverse |
 | `description` | string | No | `""` | Thing description (supports markdown) |
-| `tags` | string | No | `'["3dprinting"]'` | JSON list of tags |
+| `tags` | list | No | `["3dprinting"]` | List of tags |
 | `category` | string | No | `"3D Printing"` | Thingiverse category name |
 | `is_wip` | bool | No | `true` | Publish as work-in-progress |
 
@@ -1794,7 +1823,7 @@ Create an object on MyMiniFactory and upload the STL file.
 | `name` | string | Yes | — | Model name (must exist in current session) |
 | `title` | string | Yes | — | Object title on MyMiniFactory |
 | `description` | string | No | `""` | Object description |
-| `tags` | string | No | `'["3dprinting"]'` | JSON list of tags |
+| `tags` | list | No | `["3dprinting"]` | List of tags |
 | `category_id` | int | No | `0` | MyMiniFactory category ID |
 
 **Authentication:** Requires `MYMINIFACTORY_TOKEN` environment variable (OAuth access token from https://www.myminifactory.com/api-documentation).
@@ -1832,7 +1861,7 @@ Create a listing on Cults3D via their GraphQL API.
 | `name` | string | Yes | — | Model name (must exist in current session) |
 | `title` | string | Yes | — | Creation title on Cults3D |
 | `description` | string | No | `""` | Creation description (HTML allowed) |
-| `tags` | string | No | `'["3dprinting"]'` | JSON list of tags |
+| `tags` | list | No | `["3dprinting"]` | List of tags |
 | `license` | string | No | `"creative_commons_attribution"` | License type |
 | `free` | bool | No | `true` | Publish as free model |
 | `price_cents` | int | No | `0` | Price in cents (if `free=false`) |

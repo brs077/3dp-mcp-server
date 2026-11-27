@@ -2,35 +2,43 @@
 
 MCP server for 3D-printable CAD modeling with build123d, targeting STL export for FDM 3D printing (Bambu Lab X1C by default).
 
+## Conventions
+
+- Sides are named the same way in every tool (text faces, open faces, color slabs, preview and drawing views): top/bottom = +Z/−Z, front/back = −Y/+Y, right/left = +X/−X. The "front" view looks at the "front" face.
+- List and object parameters (`operations`, `position`, `open_faces`, `views`, `features`, `params`, ...) take native JSON values; a JSON string also works.
+- Model names: 1–64 letters, digits, `_`, `-`, `.`, starting with a letter or digit. Reusing a name replaces the model.
+- Every tool returns JSON; check `success`, and on failure read `error`.
+- Only `create_model` and `generate_label` export files automatically. After any other tool, call `export_model` on the final model name.
+
 ## MCP Tools Available
 
 ### Core Tools
-- `create_model(name, code)` — Execute build123d code, auto-exports STL + STEP. Code must assign final shape to `result`; helper functions are allowed.
+- `create_model(name, code)` — Execute build123d code, auto-exports STL + STEP. Code must assign final shape to `result` (a shape, or a builder such as the `BuildPart` object); helper functions are allowed. On failure returns `error` plus the `line` and `code_line` of your code.
 - `export_model(name, format)` — Export to "stl", "step", or "3mf"
 - `measure_model(name)` — Bounding box, volume, surface area, face/edge counts
-- `analyze_printability(name, min_wall_mm)` — Solid check, measured minimum wall thickness, build-volume fit for the active printer
+- `analyze_printability(name, min_wall_mm)` — Geometry validity, measured minimum wall thickness, build-volume fit for the active printer. `issues` set the verdict; `warnings` (e.g. several separate solids) are things to double-check.
 - `list_models()` — All models in current session
 - `get_model_code(name)` — Retrieve the code used to create a model
 - `delete_model(name, delete_files)` — Remove a model from the session, optionally with its files
 - `set_printer(profile, build_volume)` — Show or change the printer profile used for build-volume checks (default from `THREEDP_PRINTER`, else `bambu_x1c`)
 
 ### Transform & Combine Tools
-- `transform_model(name, source_name, operations)` — Scale, rotate, mirror, or translate a model. Operations are dicts keyed by operation: `{"scale": 2}`, `{"rotate": [0, 0, 45]}`, `{"mirror": "XY"}`, `{"translate": [10, 0, 0]}`; unknown keys are rejected.
+- `transform_model(name, source_name, operations)` — Scale, rotate, mirror, or translate a model. Operations are dicts keyed by operation: `{"scale": 2}`, `{"rotate": [0, 0, 45]}`, `{"mirror": "XY"}`, `{"translate": [10, 0, 0]}`, `{"place_on_bed": true}` (centre on X/Y, lowest point on Z=0); pass one dict or a list applied in order. Scale and rotate act about the origin. Unknown keys are rejected.
 - `combine_models(name, model_a, model_b, operation)` — Boolean union, subtract, or intersect two models.
 - `import_model(name, file_path)` — Import an STL, 3MF, STEP, or BREP file from disk (meshes import as solids).
 
 ### Modification Tools
-- `shell_model(name, source_name, thickness, open_faces)` — Hollow out a model with optional open faces (top/bottom/front/back/left/right).
-- `split_model(name, source_name, plane, keep)` — Split a model along XY/XZ/YZ plane.
-- `add_text(name, source_name, text, face, font_size, depth, font, emboss)` — Emboss or deboss text onto a face.
+- `shell_model(name, source_name, thickness, open_faces)` — Hollow out a model with optional open faces (top/bottom/front/back/left/right). Errors clearly if the wall is too thick for the model.
+- `split_model(name, source_name, plane, keep)` — Split a model on the XY/XZ/YZ plane through the origin, or at `{"axis": "Z", "offset": 10.5}`. Works wherever the model sits; a cut that misses the model is an error stating the model's range.
+- `add_text(name, source_name, text, face, font_size, depth, font, emboss)` — Emboss or deboss text, centred on the chosen side and upright when viewed from it.
 - `create_threaded_hole(name, source_name, position, thread_spec, depth, insert, direction)` — Add threaded or heat-set insert holes (M2-M10). `position` is the hole's opening on the surface; `depth` is measured from there along `direction` (default `-Z`).
 - `fillet_model(name, source_name, radius, edges)` — Round edges: all, top, bottom, vertical, or horizontal.
 - `chamfer_model(name, source_name, distance, edges)` — Bevel edges: all, top, bottom, vertical, or horizontal.
 
 ### Analysis & Export Tools
-- `estimate_print(name, infill_percent, layer_height, material, cost_per_kg)` — Rough estimate of filament usage, weight, cost, and time. Materials: PLA, PETG, ABS, ASA, TPU, Nylon.
+- `estimate_print(name, infill_percent, layer_height, material, cost_per_kg)` — Rough estimate of filament usage, weight, cost, and time. Materials: PLA, PETG, ABS, ASA, TPU, Nylon. `infill_percent` 0–100, `layer_height` 0.04–1.0.
 - `analyze_overhangs(name, max_angle)` — Find overhang faces needing support. Angle is from vertical (90 = flat ceiling); faces on the bed are excluded.
-- `suggest_orientation(name)` — Rank the 6 axis-aligned orientations (lower score is better); apply the result with `transform_model` `{"rotate": <rotation>}`.
+- `suggest_orientation(name)` — Rank the 6 axis-aligned orientations (lower score is better); apply the result with `transform_model` `[{"rotate": <rotation>}, {"place_on_bed": true}]`.
 - `render_preview(name, views, size_px)` — Shaded PNG preview returned as an image. Views: iso, iso_back, front, back, left, right, top, bottom.
 - `section_view(name, source_name, plane, offset)` — 2D cross-section exported as SVG.
 - `export_drawing(name, views, page_size)` — Multi-view 2D technical drawing as SVG, hidden lines dashed, scaled to fit A4/A3.
@@ -42,12 +50,12 @@ MCP server for 3D-printable CAD modeling with build123d, targeting STL export fo
 - `convert_format(input_path, output_path)` — Convert between STL, 3MF, STEP, BREP formats (any of them as input or output).
 
 ### Parametric Components
-- `create_enclosure(name, inner_width, inner_depth, inner_height, wall, lid_type, features)` — Electronics enclosure (`<name>_body`, `<name>_lid`). `lid_type`: snap or screw. Features: vent_slots (back wall), screw_posts (M2.5), cable_hole (6mm, front wall).
+- `create_enclosure(name, inner_width, inner_depth, inner_height, wall, lid_type, features)` — Electronics enclosure (`<name>_body`, `<name>_lid`). `lid_type`: snap (friction fit) or screw (adds screw_posts automatically). Features: vent_slots (back wall, +Y), cable_hole (6mm, front wall, −Y), screw_posts (corner posts reaching the lid, pilot holes for self-tapping M2.5). The lid is modelled exterior face down.
 - `create_gear(name, module, teeth, pressure_angle, thickness, bore)` — Involute spur gear (requires bd_warehouse).
-- `create_snap_fit(name, snap_type, params)` — Cantilever snap-fit joints.
+- `create_snap_fit(name, snap_type, params)` — Cantilever snap-fit clip (beam along +Z, hook facing +X). Params: beam_length, beam_width, beam_thickness, hook_depth, hook_length.
 - `create_hinge(name, hinge_type, params)` — Pin hinge: `<name>_leaf_a`, `<name>_leaf_b`, `<name>_pin`, modelled assembled with clearance.
 - `create_dovetail(name, dovetail_type, width, height, depth, angle, clearance)` — Male or female dovetail joints.
-- `generate_label(name, text, size, font_size, qr_data)` — 3D-printable label with text and optional QR code (text is centred left of the QR code).
+- `generate_label(name, text, size, font_size, qr_data)` — 3D-printable label with text and optional QR code (text is centred left of the QR code and shrunk to fit the plate; see `font_size_used` and `warnings`).
 
 ### Community
 - `search_models(query, source, max_results)` — Search Thingiverse for 3D models (requires THINGIVERSE_API_KEY env var).
@@ -126,7 +134,7 @@ result = part.part
 - Overhangs: keep under 45 degrees or design for supports
 - Units: always millimeters
 - Tolerances: add 0.2mm clearance for press-fit joints
-- Use `render_preview` to look at the model before declaring it done
+- Use `render_preview` to look at the model before declaring it done (the view names match the face names)
 - Always run `analyze_printability` before declaring a model done
 - Build-volume checks assume a Bambu Lab X1C (256mm cube); call `set_printer` if the user has a different printer
 

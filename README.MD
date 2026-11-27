@@ -31,10 +31,10 @@ That's it. Start a new Claude Code session and ask it to create a model.
 ### Core
 | Tool | Description |
 |------|-------------|
-| `create_model` | Execute build123d code (helper functions allowed), auto-exports STL + STEP |
+| `create_model` | Execute build123d code (helper functions allowed), auto-exports STL + STEP; errors point at the failing line |
 | `export_model` | Export to STL, STEP, or 3MF |
 | `measure_model` | Bounding box, volume, face/edge counts |
-| `analyze_printability` | Solid check, measured minimum wall thickness, build volume fit for the active printer |
+| `analyze_printability` | Geometry validity, measured minimum wall thickness, build volume fit for the active printer, warnings for unconnected solids |
 | `list_models` | List all models in current session |
 | `get_model_code` | Retrieve the code used to create a model |
 | `delete_model` | Remove a model from the session, optionally with its files |
@@ -43,7 +43,7 @@ That's it. Start a new Claude Code session and ask it to create a model.
 ### Transform & Combine
 | Tool | Description |
 |------|-------------|
-| `transform_model` | Scale, rotate, mirror, or translate a model |
+| `transform_model` | Scale, rotate, mirror, translate, or place a model on the bed |
 | `combine_models` | Boolean union, subtract, or intersect two models |
 | `import_model` | Import an STL, 3MF, STEP, or BREP file from disk |
 
@@ -51,8 +51,8 @@ That's it. Start a new Claude Code session and ask it to create a model.
 | Tool | Description |
 |------|-------------|
 | `shell_model` | Hollow out a model with optional open faces |
-| `split_model` | Split a model along a plane |
-| `add_text` | Emboss or deboss text onto a model face |
+| `split_model` | Split a model along a plane or at any axis offset |
+| `add_text` | Emboss or deboss upright text onto any side of a model |
 | `create_threaded_hole` | Add threaded or heat-set insert holes (M2–M10) in any axis direction |
 | `fillet_model` | Round all, top, bottom, vertical, or horizontal edges |
 | `chamfer_model` | Bevel all, top, bottom, vertical, or horizontal edges |
@@ -78,12 +78,12 @@ That's it. Start a new Claude Code session and ask it to create a model.
 ### Parametric Components
 | Tool | Description |
 |------|-------------|
-| `create_enclosure` | Electronics enclosure with snap/screw lid and features |
+| `create_enclosure` | Electronics enclosure with friction-fit or screw lid (M2.5 posts), vents, cable hole |
 | `create_gear` | Involute spur gear (via bd_warehouse) |
 | `create_snap_fit` | Cantilever snap-fit joints |
 | `create_hinge` | Pin hinge: two leaves and a pin, with clearances |
 | `create_dovetail` | Male or female dovetail joints |
-| `generate_label` | 3D-printable label with text and optional QR code |
+| `generate_label` | 3D-printable label with auto-fitted text and optional QR code |
 
 ### Community
 | Tool | Description |
@@ -99,6 +99,14 @@ That's it. Start a new Claude Code session and ask it to create a model.
 | `publish_cults3d` | Create listing on Cults3D via GraphQL API |
 
 See [TOOLS.md](TOOLS.md) for parameters, examples, and response formats.
+
+A few conventions hold across all tools:
+
+- Sides are named the same way everywhere (text faces, open faces, color slabs, preview and drawing views): top/bottom = +Z/−Z, front/back = −Y/+Y, right/left = +X/−X.
+- List and object parameters take native JSON values; a JSON string of the same value also works.
+- Model names are 1–64 letters, digits, `_`, `-` or `.`, starting with a letter or digit.
+
+The server sends a short usage guide to MCP clients when they connect, and marks its read-only, destructive, and publishing tools with MCP annotations so clients can treat them appropriately.
 
 ## Printer Profile
 
@@ -118,7 +126,7 @@ pip install -r requirements-dev.txt
 python -m pytest tests
 ```
 
-The tests run every tool except the network calls of the search and publish tools, which need credentials.
+`tests/test_tools.py` runs every tool except the network calls of the search and publish tools, which need credentials. `tests/test_skills.py` checks the skills in `.claude/skills/` against the server.
 
 ## Uninstall
 

@@ -10,7 +10,7 @@ description: Get a finished model ready for the slicer with the 3dp-mcp-server t
 `set_printer()` with no arguments shows the active profile and the presets
 (`bambu_x1c`, `bambu_a1_mini`, `prusa_mk4`, `ender3`, …). Set a preset with
 `set_printer("prusa_mk4")` or a custom bed with
-`set_printer(build_volume="[300, 300, 400]")`.
+`set_printer(build_volume=[300, 300, 400])`.
 
 Then `analyze_printability(name)`. It reports whether the part fits as oriented,
 fits only if rotated, or does not fit at all, plus the measured minimum wall.
@@ -21,7 +21,7 @@ fits only if rotated, or does not fit at all, plus the measured minimum wall.
 score is best. Apply it with:
 
 ```
-transform_model("part_oriented", "part", '{"rotate": [rx, ry, rz]}')
+transform_model("part_oriented", "part", [{"rotate": [rx, ry, rz]}, {"place_on_bed": true}])
 ```
 
 The score only knows about overhang area, bed contact, and height. Override it
@@ -39,27 +39,28 @@ area so the user knows whether to enable supports in the slicer.
 
 ## 3. If it does not fit
 
-Use `split_model(name, source, plane, keep="both")`, cutting at a flat, featureless
-region (`'{"axis": "X", "offset": 0}'`). Add alignment between the halves — a pair
+Use `split_model(name, source_name, plane, keep="both")`, cutting at a flat,
+featureless region (`{"axis": "X", "offset": 0}`). Add alignment between the halves — a pair
 of `create_dovetail` joints, or matching holes for pins made with
 `create_model` and `combine_models` — so the pieces can be glued squarely. See the
 design-mating-parts skill for clearances.
 
 ## 4. Several parts on one plate
 
-`pack_models("plate", '["part_a", "part_b", "part_c"]', padding=5)` arranges them
+`pack_models("plate", ["part_a", "part_b", "part_c"], padding=5)` arranges them
 and creates one combined model. Orient each part **before** packing. Check the
-packed bounding box against the bed with `analyze_printability("plate")`.
+packed bounding box against the bed with `analyze_printability("plate")`; its
+"separate solids" warning is expected for a plate.
 
 ## 5. Multi-colour
 
-`split_model_by_color(name, source, assignments)` cuts the model into one STL per
+`split_model_by_color(name, source_name, assignments)` cuts the model into one STL per
 filament. Each directional entry takes a slab `depth` mm thick from that side of
 the bounding box; `"rest"` must come last and takes what is left:
 
 ```
-'[{"faces": "top", "filament": 1, "color": "#FF0000", "depth": 0.8},
-  {"faces": "rest", "filament": 0, "color": "#FFFFFF"}]'
+[{"faces": "top", "filament": 1, "color": "#FF0000", "depth": 0.8},
+ {"faces": "rest", "filament": 0, "color": "#FFFFFF"}]
 ```
 
 A depth of 0.6–1.0 mm (3–5 layers) is enough for an opaque colour change. In Bambu

@@ -14,10 +14,10 @@ tool**, and never publish to more places than they asked for.
 - `analyze_printability(name)` returns `PRINTABLE`, or the user has accepted the
   listed issues.
 - The model is in its recommended print orientation (see the prepare-print skill).
-- `render_preview(name, '["iso", "iso_back"]')` — the PNG is saved in
+- `render_preview(name, ["iso", "iso_back"])` — the PNG is saved in
   `outputs/<name>/` and makes a usable listing image.
-- Optional: `export_drawing(name, '["front", "top", "right", "iso"]')` for a
-  dimension reference SVG.
+- Optional: `export_drawing(name, ["front", "top", "right", "iso"])` for a
+  multi-view outline SVG (it has no dimension annotations).
 
 If the model is a remix of someone else's design, check that its licence allows
 redistribution and credit the original in the description.
@@ -35,12 +35,12 @@ Each tool exports the current model itself, so you do not need to export first.
 
 | Destination | Tool | Credentials | Notes |
 |---|---|---|---|
-| GitHub Releases | `publish_github_release(name, repo, tag, description, formats, draft)` | `gh` CLI logged in, or `GITHUB_TOKEN` | `repo` is `owner/repo`; `formats` is a JSON list such as `'["stl", "step", "3mf"]'`. Use `draft=True` if the user wants to review it first. The tag must not already exist. |
+| GitHub Releases | `publish_github_release(name, repo, tag, description, formats, draft)` | `gh` CLI logged in, or `GITHUB_TOKEN` | `repo` is `owner/repo`; `formats` is a list such as `["stl", "step", "3mf"]`. Use `draft=True` if the user wants to review it first. The tag must not already exist. |
 | Thingiverse | `publish_thingiverse(name, title, description, tags, category, is_wip)` | `THINGIVERSE_TOKEN` (OAuth access token) | Uploads the STL. `is_wip=True` (the default) keeps it marked work-in-progress. |
 | MyMiniFactory | `publish_myminifactory(name, title, description, tags, category_id)` | `MYMINIFACTORY_TOKEN` | Created as a draft; the user adds images and publishes on the site. |
 | Cults3D | `publish_cults3d(name, title, description, tags, license, free, price_cents)` | `CULTS3D_API_KEY` | Creates a draft listing only. The STL must be uploaded by hand at the returned URL. |
 
-`tags` is a JSON list string: `'["bracket", "raspberry-pi"]'`.
+`tags` is a list: `["bracket", "raspberry-pi"]`.
 
 Note that searching Thingiverse uses a different variable
 (`THINGIVERSE_API_KEY`) from publishing to it (`THINGIVERSE_TOKEN`).

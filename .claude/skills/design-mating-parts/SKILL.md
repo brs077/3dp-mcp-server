@@ -25,8 +25,8 @@ printing a small test piece of just the joint before the full part.
 
 `create_threaded_hole(name, source_name, position, thread_spec, depth, insert, direction)`
 
-- `position` is the centre of the hole's **opening** on the surface, as a JSON
-  string like `"[10, 0, 20]"`. `depth` is measured from there along `direction`
+- `position` is the centre of the hole's **opening** on the surface, e.g.
+  `[10, 0, 20]`. `depth` is measured from there along `direction`
   (default `"-Z"`, straight down; also `"+Z"`, `"±X"`, `"±Y"`).
 - `insert=False` drills the tap diameter: the screw cuts its own thread in the
   plastic. Fine for a few assembly cycles.
@@ -42,7 +42,7 @@ important holes are vertical, or add 0.1–0.2 mm.
 ## Generated joints
 
 - **Hinge** — `create_hinge(name, "pin", params)` creates `<name>_leaf_a`,
-  `<name>_leaf_b` and `<name>_pin`. Params (JSON string): `width`, `leaf_length`,
+  `<name>_leaf_b` and `<name>_pin`. Params (a dict): `width`, `leaf_length`,
   `leaf_thickness`, `pin_diameter`, `clearance`, `barrel_count`. The leaves are
   modelled assembled and flat, with `clearance` between every moving surface.
   Print the leaves flat and separately; a length of 1.75 mm or 3 mm filament or a
@@ -58,7 +58,8 @@ important holes are vertical, or add 0.1–0.2 mm.
 - **Gears** — `create_gear(name, module, teeth, pressure_angle, thickness, bore)`.
   Two gears mesh only if they share `module` and `pressure_angle`. Centre distance
   is `module × (teeth_a + teeth_b) / 2`; add 0.1–0.2 mm for backlash. Use module
-  1.0 or larger for printed gears.
+  1.0 or larger for printed gears. The gear is centred on the origin with its axis
+  along Z, so it spans Z = ±thickness/2; use `{"place_on_bed": true}` before export.
 
 Position a generated joint with `transform_model` and attach it to the parent part
 with `combine_models(..., "union")`.
@@ -66,9 +67,8 @@ with `combine_models(..., "union")`.
 ## Verify the fit before exporting
 
 1. Put both parts in their assembled positions (`transform_model`).
-2. `combine_models("check", part_a, part_b, "intersect")`. An error or a volume of
-   0 means no collision; any real volume is material that overlaps and will stop
-   assembly.
+2. `combine_models("check", part_a, part_b, "intersect")`. A volume of 0 means no
+   collision; any real volume is material that overlaps and will stop assembly.
 3. `render_preview` of the union to confirm the parts are actually adjacent and the
    gap is visible.
 4. `section_view` through the joint if you need to see the clearance.

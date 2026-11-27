@@ -22,7 +22,7 @@ Interior size = board size plus clearance:
 
 ```
 create_enclosure(name, inner_width, inner_depth, inner_height,
-                 wall=2.0, lid_type="snap", features='["vent_slots", "cable_hole"]')
+                 wall=2.0, lid_type="snap", features=["vent_slots", "cable_hole"])
 ```
 
 This creates two models, `<name>_body` and `<name>_lid`.
@@ -30,10 +30,13 @@ This creates two models, `<name>_body` and `<name>_lid`.
 - `inner_width` is X, `inner_depth` is Y, `inner_height` is Z. The body's floor is
   at Z=0, its inside floor at Z=`wall`, and it is centred on X=0, Y=0.
 - `lid_type="snap"` gives a friction-fit lid with an alignment ridge (0.2 mm
-  clearance). `lid_type="screw"` gives a flat lid with four M2.5 clearance holes;
-  pair it with the `"screw_posts"` feature so there is something to screw into.
+  clearance); it holds by friction only. `lid_type="screw"` gives a flat lid with
+  four M2.5 clearance holes and adds the corner posts automatically.
 - Features: `"vent_slots"` cut the back wall (+Y), `"cable_hole"` is a 6 mm hole in
-  the front wall (−Y), `"screw_posts"` adds four M2.5 corner posts.
+  the front wall (−Y), `"screw_posts"` adds four corner posts that reach the lid,
+  with pilot holes for self-tapping M2.5 screws (about 8 mm long for a 2 mm lid).
+- The corner posts take 7 mm out of each interior corner. Add that to the interior
+  size if the board has to sit between them.
 
 Use 2 mm walls for small boxes and 2.5–3 mm above roughly 120 mm on a side.
 
@@ -57,7 +60,7 @@ bind once printed.
 
 ## 4. Check both parts
 
-- `render_preview` on the body with `'["iso", "iso_back", "top"]'` — confirm every
+- `render_preview` on the body with `["iso", "iso_back", "top"]` — confirm every
   cutout goes through the wall and lines up with its connector.
 - `section_view` through a standoff or cutout if you need to confirm depths.
 - `analyze_printability` on body **and** lid.
@@ -65,6 +68,12 @@ bind once printed.
 Print orientation: the body prints open side up as modelled. The lid is modelled
 outer face down with its ridge pointing up, which is also how it prints. Neither
 needs supports unless you added side cutouts wider than about 20 mm.
+
+To check the fit, flip the lid and place it on the body, then intersect:
+`transform_model("lid_closed", "<name>_lid", [{"rotate": [180, 0, 0]}, {"translate": [0, 0, H]}])`
+where `H` is the body's bounding-box top plus the wall thickness, then
+`combine_models("fit", "<name>_body", "lid_closed", "intersect")` should report a
+volume of 0.
 
 ## 5. Hand over
 

@@ -4,13 +4,54 @@
 import json
 import math
 import os
+import re
 import traceback
 
 from mcp.server.mcpserver import MCPServer
+from mcp.types import ToolAnnotations
 
-mcp = MCPServer("3dp-mcp-server")
+_INSTRUCTIONS = """\
+CAD modelling for FDM 3D printing with build123d. All dimensions are millimetres.
 
-_models: dict[str, dict] = {}
+Models live in this server session under a name. Most tools take a source model and
+store their result under a NEW name, leaving the source untouched.
+
+Typical workflow:
+1. create_model(name, code) - build123d code that assigns the final shape to `result`.
+   Box, Cylinder and Sphere are centred on the origin; position parts with
+   Pos(x, y, z) * shape and combine with + (union), - (cut), & (intersect).
+2. render_preview(name) - always look at the result before going further.
+3. analyze_printability(name) and analyze_overhangs(name); fix what they report.
+4. suggest_orientation(name), then transform_model with {"rotate": ...} and
+   {"place_on_bed": true}.
+5. export_model(name, "3mf" or "stl"). Only create_model and generate_label export
+   automatically; after any other tool, export the final model name explicitly.
+
+Conventions:
+- Faces and views share one naming: top/bottom are +Z/-Z, front/back are -Y/+Y,
+  right/left are +X/-X. The "front" view looks at the "front" face.
+- List and object parameters accept either native JSON values or a JSON string.
+- Every tool returns JSON. Check "success"; on failure "error" says what to change.
+- Files are written under outputs/<model name>/.
+"""
+
+mcp = MCPServer("3dp-mcp-server", instructions=_INSTRUCTIONS)
+
+_READ_ONLY = ToolAnnotations(read_only_hint=True, open_world_hint=False)
+_PUBLISH = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True)
+
+
+class _ModelStore(dict):
+    """Session model registry. Names become directory names, so they are restricted."""
+
+    def __setitem__(self, name, entry):
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", name):
+            raise ValueError(
+                f"Invalid model name {name!r}. Use 1-64 letters, digits, '_', '-' or '.', starting with a letter or digit.")
+        super().__setitem__(name, entry)
+
+
+_models: dict[str, dict] = _ModelStore()
 
 OUTPUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "outputs")
 
@@ -71,6 +112,23 @@ def _shape_to_model_entry(shape, code: str = "") -> dict:
     return {"shape": shape, "code": code, "bbox": bbox, "volume": volume}
 
 
+def _as_json(value):
+    """Accept a native JSON value or a JSON string."""
+    if isinstance(value, str):
+        return json.loads(value) if value.strip() else None
+    return value
+
+
+def _as_list(value) -> list:
+    """Accept a list, a JSON list string, a comma-separated string, or a single item."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value) if value.strip() else []
+        except json.JSONDecodeError:
+            value = [v.strip() for v in value.split(",") if v.strip()]
+    return list(value) if isinstance(value, (list, tuple)) else [value]
+
+
 def _run_build123d_code(code: str) -> dict:
     # A single namespace, so functions defined in the code can see its imports.
     ns: dict = {"__builtins__": __builtins__}
@@ -79,7 +137,32 @@ def _run_build123d_code(code: str) -> dict:
     if "result" not in ns:
         raise ValueError("Code must assign the final shape to a variable called `result`")
 
-    return _shape_to_model_entry(ns["result"], code)
+    result = ns["result"]
+    # Accept a builder (`with BuildPart() as part: ...; result = part`) as well as its shape.
+    for attr in ("part", "sketch", "line"):
+        if not hasattr(result, "bounding_box") and hasattr(result, attr):
+            result = getattr(result, attr)
+    if not hasattr(result, "bounding_box"):
+        raise ValueError(f"`result` must be a build123d shape, but it is a {type(result).__name__}")
+
+    return _shape_to_model_entry(result, code)
+
+
+def _code_error(e: Exception, code: str, line_offset: int) -> dict:
+    """Describe an error raised by user code, pointing at the line of *their* code that failed."""
+    info = {"success": False, "error": f"{type(e).__name__}: {e}"}
+    lineno = None
+    if isinstance(e, SyntaxError) and e.filename == "<string>":
+        lineno = e.lineno
+    else:
+        frames = [f for f in traceback.extract_tb(e.__traceback__) if f.filename == "<string>"]
+        if frames:
+            lineno = frames[-1].lineno
+    lines = code.splitlines()
+    if lineno and 1 <= lineno <= len(lines):
+        info["line"] = lineno - line_offset
+        info["code_line"] = lines[lineno - 1].strip()
+    return info
 
 
 def _not_found(name: str) -> str:
@@ -133,13 +216,13 @@ def _import_shape(path: str):
 
 
 def _select_face(shape, direction: str):
-    """Select a face by direction name (top/bottom/front/back/left/right)."""
+    """Select the outermost face on a side: top/bottom = +Z/-Z, front/back = -Y/+Y, right/left = +X/-X."""
     all_faces = shape.faces()
     selectors = {
         "top":    lambda f: f.center().Z,
         "bottom": lambda f: -f.center().Z,
-        "front":  lambda f: f.center().Y,
-        "back":   lambda f: -f.center().Y,
+        "front":  lambda f: -f.center().Y,
+        "back":   lambda f: f.center().Y,
         "right":  lambda f: f.center().X,
         "left":   lambda f: -f.center().X,
     }
@@ -164,11 +247,13 @@ def _face_samples(shape) -> list[dict]:
         try:
             if face.geom_type == GeomType.PLANE:
                 n, p = face.normal_at(), face.center()
-                samples.append({"face": i, "normal": (n.X, n.Y, n.Z), "point": (p.X, p.Y, p.Z), "area": face.area})
+                samples.append({"face": i, "normal": (n.X, n.Y, n.Z), "point": (p.X, p.Y, p.Z),
+                                "area": face.area, "surface": None})
                 continue
             verts, tris = face.tessellate(tolerance)
         except Exception:
             continue
+        sign = None
         for ia, ib, ic in tris:
             a, b, c = verts[ia], verts[ib], verts[ic]
             cross = (b - a).cross(c - a)
@@ -176,11 +261,19 @@ def _face_samples(shape) -> list[dict]:
             if length < 1e-12:
                 continue
             centroid = (a + b + c) / 3
+            if sign is None:
+                # Triangle winding does not always follow the face's outward side; check once per face.
+                try:
+                    sign = 1.0 if cross.dot(face.normal_at(centroid)) >= 0 else -1.0
+                except Exception:
+                    sign = 1.0
+            scale = sign / length
             samples.append({
                 "face": i,
-                "normal": (cross.X / length, cross.Y / length, cross.Z / length),
+                "normal": (cross.X * scale, cross.Y * scale, cross.Z * scale),
                 "point": (centroid.X, centroid.Y, centroid.Z),
                 "area": length / 2,
+                "surface": face,
             })
     return samples
 
@@ -232,7 +325,7 @@ def _compute_overhangs(shape, max_angle_deg: float = 45.0) -> dict:
 
 def _min_wall_thickness(shape, max_rays: int = 600) -> dict:
     """Estimate wall thickness by casting a ray inward from each face sample to the opposite wall."""
-    from build123d import Axis
+    from build123d import Axis, Vertex
 
     by_face: dict[int, list] = {}
     for s in _face_samples(shape):
@@ -247,16 +340,24 @@ def _min_wall_thickness(shape, max_rays: int = 600) -> dict:
     thinnest = None
     thin_point = None
     rays = 0
+    start = 1e-3  # how far inside the surface each ray starts
     for s in chosen:
         n, p = s["normal"], s["point"]
-        origin = tuple(pc - nc * 1e-4 for pc, nc in zip(p, n))
         try:
-            hits = shape.find_intersection_points(Axis(origin, tuple(-c for c in n)))
+            if s["surface"] is not None:
+                # Mesh samples sit slightly off a curved surface; move to the true surface point.
+                q = s["surface"].closest_points(Vertex(*p))[0]
+                qn = s["surface"].normal_at(q)
+                p, n = (q.X, q.Y, q.Z), (qn.X, qn.Y, qn.Z)
+            origin = tuple(pc - nc * start for pc, nc in zip(p, n))
+            inward = tuple(-c for c in n)
+            hits = shape.find_intersection_points(Axis(origin, inward))
         except Exception:
             continue
         rays += 1
-        dists = [math.dist(origin, (h.X, h.Y, h.Z)) for h, _ in hits]
-        dists = [d for d in dists if d > 1e-3]
+        # The intersection is with an infinite line, so keep only hits ahead of the origin.
+        ahead = [sum((hc - oc) * dc for hc, oc, dc in zip((h.X, h.Y, h.Z), origin, inward)) for h, _ in hits]
+        dists = [d + start for d in ahead if d > start]
         if dists and (thinnest is None or min(dists) < thinnest):
             thinnest = min(dists)
             thin_point = [round(c, 2) for c in p]
@@ -269,20 +370,29 @@ def create_model(name: str, code: str) -> str:
     """Create a 3D model by executing build123d Python code.
 
     The code MUST assign the final shape to a variable called `result`.
-    All build123d imports are available automatically.
+    `from build123d import *` is applied automatically; helper functions and loops are fine.
+    Box, Cylinder and Sphere are centred on the origin. Units are millimetres.
+    Exports STL and STEP to outputs/<name>/. Reusing a name replaces that model.
+
+    On failure the response gives the error plus `line` and `code_line` of your code.
 
     Args:
-        name: A short name for the model (used for file naming)
+        name: A short name for the model: letters, digits, "_", "-", "." (used for file naming)
         code: build123d Python code that creates a shape and assigns it to `result`
 
     Returns:
         JSON with success status, geometry info (bounding box, volume), and output paths.
     """
+    line_offset = 0
     try:
         if "from build123d" not in code and "import build123d" not in code:
             code = "from build123d import *\n" + code
+            line_offset = 1
 
-        result = _run_build123d_code(code)
+        try:
+            result = _run_build123d_code(code)
+        except Exception as e:
+            return json.dumps(_code_error(e, code, line_offset), indent=2)
         _models[name] = result
 
         stl_path = _model_path(name, "stl")
@@ -330,7 +440,7 @@ def export_model(name: str, format: str = "stl") -> str:
         return json.dumps({"success": False, "error": str(e), "traceback": traceback.format_exc()})
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ONLY)
 def measure_model(name: str) -> str:
     """Measure a model's geometry: bounding box, volume, surface area, and face/edge counts.
 
@@ -367,12 +477,15 @@ def measure_model(name: str) -> str:
     return json.dumps(measurements, indent=2)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ONLY)
 def analyze_printability(name: str, min_wall_mm: float = 0.8) -> str:
     """Check if a model is suitable for FDM 3D printing on the active printer profile.
 
-    Checks solid validity, fit in the build volume (see set_printer), and measured
+    Checks geometry validity, fit in the build volume (see set_printer), and measured
     minimum wall thickness (ray-cast estimate from each face to the opposite wall).
+    "issues" make the verdict REVIEW NEEDED; "warnings" are things to double-check,
+    such as a model made of several unconnected solids. Overhangs are a separate
+    check: see analyze_overhangs.
 
     Args:
         name: Name of a previously created model
@@ -383,7 +496,15 @@ def analyze_printability(name: str, min_wall_mm: float = 0.8) -> str:
 
     shape = _models[name]["shape"]
     issues = []
+    warnings = []
     checks = {}
+
+    try:
+        checks["valid_geometry"] = bool(shape.is_valid)
+        if not checks["valid_geometry"]:
+            issues.append("Geometry is invalid (self-intersecting or open) — rebuild it with simpler operations")
+    except Exception:
+        pass
 
     try:
         vol = shape.volume
@@ -398,6 +519,9 @@ def analyze_printability(name: str, min_wall_mm: float = 0.8) -> str:
         checks["solid_count"] = len(solids)
         if len(solids) == 0:
             issues.append("No solids found — not printable")
+        elif len(solids) > 1:
+            warnings.append(f"Model is {len(solids)} separate solids. Fine for a plate of parts; "
+                            "if it should be one part, something is not connected.")
     except Exception:
         pass
 
@@ -420,8 +544,6 @@ def analyze_printability(name: str, min_wall_mm: float = 0.8) -> str:
     try:
         faces = shape.faces()
         checks["face_count"] = len(faces)
-        if len(faces) < 4:
-            issues.append("Too few faces for a valid solid")
     except Exception:
         pass
 
@@ -439,13 +561,14 @@ def analyze_printability(name: str, min_wall_mm: float = 0.8) -> str:
     return json.dumps({
         "verdict": "PRINTABLE" if not issues else "REVIEW NEEDED",
         "issues": issues,
+        "warnings": warnings,
         "checks": checks,
         "printer": printer_label,
     }, indent=2)
 
 
 @mcp.tool()
-def set_printer(profile: str = "", build_volume: str = "") -> str:
+def set_printer(profile: str = "", build_volume: str | list[float] = "") -> str:
     """Show or change the printer profile used by analyze_printability.
 
     Call with no arguments to see the active profile and the available presets.
@@ -453,7 +576,7 @@ def set_printer(profile: str = "", build_volume: str = "") -> str:
 
     Args:
         profile: Preset name, e.g. "bambu_x1c", "bambu_a1_mini", "prusa_mk4", "ender3"
-        build_volume: JSON [x, y, z] in mm for a custom printer; overrides the preset's volume
+        build_volume: [x, y, z] in mm for a custom printer; overrides the preset's volume
     """
     global _printer
     try:
@@ -463,7 +586,7 @@ def set_printer(profile: str = "", build_volume: str = "") -> str:
                 return json.dumps({"success": False, "error": f"Unknown profile: {profile}. Available: {list(_PRINTER_PROFILES.keys())}"})
             _printer = dict(_PRINTER_PROFILES[key])
         if build_volume:
-            vol = json.loads(build_volume) if isinstance(build_volume, str) else build_volume
+            vol = _as_list(build_volume)
             if len(vol) != 3 or any(v <= 0 for v in vol):
                 return json.dumps({"success": False, "error": "build_volume must be three positive numbers [x, y, z]"})
             _printer = {"label": _printer["label"] if profile else "Custom printer", "build_volume": list(vol)}
@@ -472,7 +595,7 @@ def set_printer(profile: str = "", build_volume: str = "") -> str:
         return json.dumps({"success": False, "error": str(e), "traceback": traceback.format_exc()}, indent=2)
 
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(destructive_hint=True, open_world_hint=False))
 def delete_model(name: str, delete_files: bool = False) -> str:
     """Remove a model from the session to free memory.
 
@@ -494,7 +617,7 @@ def delete_model(name: str, delete_files: bool = False) -> str:
     return json.dumps({"success": True, "deleted": name, "files_deleted": files_deleted, "remaining": list(_models.keys())})
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ONLY)
 def list_models() -> str:
     """List all models currently loaded in this session."""
     if not _models:
@@ -505,7 +628,7 @@ def list_models() -> str:
     ]}, indent=2)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ONLY)
 def get_model_code(name: str) -> str:
     """Retrieve the build123d code used to create a model.
 
@@ -519,16 +642,20 @@ def get_model_code(name: str) -> str:
 
 
 @mcp.tool()
-def transform_model(name: str, source_name: str, operations: str) -> str:
+def transform_model(name: str, source_name: str, operations: str | dict | list[dict]) -> str:
     """Scale, rotate, mirror, or translate a loaded model. Apply operations in order.
 
     Args:
         name: Name for the new transformed model
         source_name: Name of the source model to transform
-        operations: JSON string with transform operations applied in order.
-            Supported keys: "scale" (float or [x,y,z]), "rotate" ([rx,ry,rz] degrees),
-            "mirror" ("XY","XZ","YZ"), "translate" ([x,y,z]).
-            Can be a single dict or a list of dicts for ordered operations.
+        operations: One operation dict or a list of them, applied in order (JSON string also accepted).
+            Each dict is keyed by the operation name:
+            {"scale": 2.0} or {"scale": [x, y, z]} - about the origin
+            {"rotate": [rx, ry, rz]} - degrees about the X, Y, Z axes through the origin
+            {"mirror": "XY"} - mirror plane "XY", "XZ" or "YZ"
+            {"translate": [x, y, z]}
+            {"place_on_bed": true} - centre on X/Y and rest the lowest point on Z=0
+            Example: [{"rotate": [90, 0, 0]}, {"place_on_bed": true}]
     """
     if source_name not in _models:
         return json.dumps({"success": False, "error": f"Model '{source_name}' not found. Available: {list(_models.keys())}"})
@@ -537,11 +664,13 @@ def transform_model(name: str, source_name: str, operations: str) -> str:
         from build123d import Plane as B3dPlane, Pos, Rot, mirror
 
         shape = _models[source_name]["shape"]
-        ops = json.loads(operations)
+        ops = _as_json(operations)
         if isinstance(ops, dict):
             ops = [ops]
+        if not isinstance(ops, list) or not ops or not all(isinstance(op, dict) for op in ops):
+            return json.dumps({"success": False, "error": 'operations must be a dict or list of dicts, e.g. [{"rotate": [0, 0, 90]}, {"place_on_bed": true}]'})
 
-        supported = {"scale", "rotate", "mirror", "translate"}
+        supported = {"scale", "rotate", "mirror", "translate", "place_on_bed"}
         for op in ops:
             unknown = set(op) - supported
             if unknown or not op:
@@ -564,8 +693,11 @@ def transform_model(name: str, source_name: str, operations: str) -> str:
             if "translate" in op:
                 tx, ty, tz = op["translate"]
                 shape = Pos(tx, ty, tz) * shape
+            if op.get("place_on_bed"):
+                tbb = shape.bounding_box()
+                shape = Pos(-(tbb.min.X + tbb.max.X) / 2, -(tbb.min.Y + tbb.max.Y) / 2, -tbb.min.Z) * shape
 
-        entry = _shape_to_model_entry(shape, code=f"transform of {source_name}: {operations}")
+        entry = _shape_to_model_entry(shape, code=f"transform of {source_name}: {json.dumps(ops)}")
         _models[name] = entry
 
         return json.dumps({
@@ -588,6 +720,9 @@ def import_model(name: str, file_path: str) -> str:
         name: Name for the imported model
         file_path: Absolute path to the .stl, .3mf, .step, .stp, or .brep file
     """
+    if not os.path.isfile(file_path):
+        return json.dumps({"success": False, "error": f"File not found: {file_path}"})
+
     try:
         shape = _import_shape(file_path)
 
@@ -606,7 +741,7 @@ def import_model(name: str, file_path: str) -> str:
         return json.dumps({"success": False, "error": str(e), "traceback": traceback.format_exc()}, indent=2)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ONLY)
 def estimate_print(name: str, infill_percent: float = 15.0, layer_height: float = 0.2, material: str = "PLA",
                    cost_per_kg: float = 20.0) -> str:
     """Estimate filament usage, weight, cost, and print time for a model.
@@ -622,6 +757,11 @@ def estimate_print(name: str, infill_percent: float = 15.0, layer_height: float 
     """
     if name not in _models:
         return json.dumps({"success": False, "error": f"Model '{name}' not found. Available: {list(_models.keys())}"})
+
+    if not 0 <= infill_percent <= 100:
+        return json.dumps({"success": False, "error": "infill_percent must be between 0 and 100"})
+    if not 0.04 <= layer_height <= 1.0:
+        return json.dumps({"success": False, "error": "layer_height must be between 0.04 and 1.0 mm"})
 
     try:
         shape = _models[name]["shape"]
@@ -727,15 +867,15 @@ def combine_models(name: str, model_a: str, model_b: str, operation: str = "unio
 
 
 @mcp.tool()
-def shell_model(name: str, source_name: str, thickness: float = 2.0, open_faces: str = "[]") -> str:
+def shell_model(name: str, source_name: str, thickness: float = 2.0, open_faces: str | list[str] = "[]") -> str:
     """Hollow out a model, optionally leaving faces open.
 
     Args:
         name: Name for the new shelled model
         source_name: Name of the source model to hollow
         thickness: Wall thickness in mm (default 2.0)
-        open_faces: JSON list of face directions to leave open, e.g. '["top"]' or '["bottom"]'.
-            Supported: "top", "bottom", "front", "back", "left", "right". Default is no open faces.
+        open_faces: List of sides to leave open, e.g. ["top"]. Default is none (sealed cavity).
+            Supported: "top"/"bottom" (+Z/-Z), "front"/"back" (-Y/+Y), "right"/"left" (+X/-X).
     """
     if source_name not in _models:
         return json.dumps({"success": False, "error": f"Model '{source_name}' not found. Available: {list(_models.keys())}"})
@@ -744,14 +884,29 @@ def shell_model(name: str, source_name: str, thickness: float = 2.0, open_faces:
         from build123d import offset
 
         shape = _models[source_name]["shape"]
-        faces_to_open = json.loads(open_faces) if isinstance(open_faces, str) else open_faces
+        faces_to_open = _as_list(open_faces)
+
+        smallest = min(_models[source_name]["bbox"]["size"])
+        too_thick = {"success": False, "error": (
+            f"Cannot shell with {thickness}mm walls: the model's smallest dimension is {smallest}mm, "
+            "so no cavity would remain. Use a thinner wall.")}
+        if thickness <= 0:
+            return json.dumps({"success": False, "error": "thickness must be greater than 0"})
+        if thickness * 2 >= smallest:
+            return json.dumps(too_thick)
 
         openings = [_select_face(shape, fd) for fd in faces_to_open]
-        if openings:
-            result = offset(shape, amount=-thickness, openings=openings)
-        else:
-            # Without openings, offset() returns the shrunken solid itself; cut it out as a sealed cavity.
-            result = shape - offset(shape, amount=-thickness)
+        try:
+            if openings:
+                result = offset(shape, amount=-thickness, openings=openings)
+            else:
+                # Without openings, offset() returns the shrunken solid itself; cut it out as a sealed cavity.
+                result = shape - offset(shape, amount=-thickness)
+            result.bounding_box()
+        except Exception as e:
+            return json.dumps({"success": False, "error": (
+                f"Shelling failed ({e}). This usually means the wall is too thick for a narrow region, "
+                "or the shape has features the offset cannot follow. Try a thinner wall.")})
 
         entry = _shape_to_model_entry(result, code=f"shell of {source_name}, thickness={thickness}")
         _models[name] = entry
@@ -771,13 +926,14 @@ def shell_model(name: str, source_name: str, thickness: float = 2.0, open_faces:
 
 
 @mcp.tool()
-def split_model(name: str, source_name: str, plane: str = "XY", keep: str = "both") -> str:
+def split_model(name: str, source_name: str, plane: str | dict = "XY", keep: str = "both") -> str:
     """Split a model along a plane.
 
     Args:
         name: Base name for the resulting model(s)
         source_name: Name of the source model to split
-        plane: Split plane - "XY", "XZ", "YZ", or JSON like '{"axis": "Z", "offset": 10.5}'
+        plane: "XY", "XZ" or "YZ" to cut through the origin, or {"axis": "Z", "offset": 10.5}
+            to cut perpendicular to an axis at that coordinate. The cut must pass through the model.
         keep: Which half to keep - "above", "below", or "both" (default "both").
             If "both", saves as name_above and name_below.
     """
@@ -795,9 +951,11 @@ def split_model(name: str, source_name: str, plane: str = "XY", keep: str = "bot
 
         # Parse plane specification
         offset = 0.0
-        if plane.startswith("{"):
-            plane_spec = json.loads(plane)
+        if isinstance(plane, dict) or plane.strip().startswith("{"):
+            plane_spec = _as_json(plane)
             axis = plane_spec.get("axis", "Z").upper()
+            if axis not in ("X", "Y", "Z"):
+                return json.dumps({"success": False, "error": f"Unknown axis: {axis}. Use X, Y, or Z."})
             offset = plane_spec.get("offset", 0.0)
         else:
             # Map plane name to axis normal
@@ -810,16 +968,24 @@ def split_model(name: str, source_name: str, plane: str = "XY", keep: str = "bot
         size = max(bb.max.X - bb.min.X, bb.max.Y - bb.min.Y, bb.max.Z - bb.min.Z) * 4 + 200
         half = size / 2
 
+        # Cutters are centred on the model in the two in-plane axes, so models far from the origin split too.
+        cx, cy, cz = (bb.min.X + bb.max.X) / 2, (bb.min.Y + bb.max.Y) / 2, (bb.min.Z + bb.max.Z) / 2
         if axis == "Z":
             # "above" = positive Z from offset, "below" = negative Z from offset
-            above_box = Pos(0, 0, offset + half) * Box(size, size, size)
-            below_box = Pos(0, 0, offset - half) * Box(size, size, size)
+            above_box = Pos(cx, cy, offset + half) * Box(size, size, size)
+            below_box = Pos(cx, cy, offset - half) * Box(size, size, size)
         elif axis == "Y":
-            above_box = Pos(0, offset + half, 0) * Box(size, size, size)
-            below_box = Pos(0, offset - half, 0) * Box(size, size, size)
+            above_box = Pos(cx, offset + half, cz) * Box(size, size, size)
+            below_box = Pos(cx, offset - half, cz) * Box(size, size, size)
         elif axis == "X":
-            above_box = Pos(offset + half, 0, 0) * Box(size, size, size)
-            below_box = Pos(offset - half, 0, 0) * Box(size, size, size)
+            above_box = Pos(offset + half, cy, cz) * Box(size, size, size)
+            below_box = Pos(offset - half, cy, cz) * Box(size, size, size)
+
+        lo, hi = {"X": (bb.min.X, bb.max.X), "Y": (bb.min.Y, bb.max.Y), "Z": (bb.min.Z, bb.max.Z)}[axis]
+        if not lo < offset < hi:
+            return json.dumps({"success": False, "error": (
+                f"The cut at {axis}={offset} misses the model, which spans {axis}={round(lo, 3)} to {round(hi, 3)}. "
+                f'Use plane {{"axis": "{axis}", "offset": <value in that range>}}.')})
 
         results = {}
         if keep in ("above", "both"):
@@ -911,7 +1077,7 @@ def section_view(name: str, source_name: str, plane: str = "XY", offset: float =
 
 
 @mcp.tool()
-def export_drawing(name: str, views: str = '["front", "top", "right"]', page_size: str = "A4") -> str:
+def export_drawing(name: str, views: str | list[str] = '["front", "top", "right"]', page_size: str = "A4") -> str:
     """Generate a 2D technical drawing as SVG with multiple view projections.
 
     Views are laid out left to right with hidden edges dashed, scaled down if
@@ -919,7 +1085,7 @@ def export_drawing(name: str, views: str = '["front", "top", "right"]', page_siz
 
     Args:
         name: Name of a previously created model
-        views: JSON list of view directions, e.g. '["front", "top", "right", "iso"]'.
+        views: List of view directions, e.g. ["front", "top", "right", "iso"].
             Supported: front, back, left, right, top, bottom, iso, iso_back
         page_size: Page size - "A4" or "A3" landscape (default "A4")
     """
@@ -930,7 +1096,7 @@ def export_drawing(name: str, views: str = '["front", "top", "right"]', page_siz
         from build123d import Compound, ExportSVG, LineType, Pos
 
         shape = _models[name]["shape"]
-        view_list = json.loads(views) if isinstance(views, str) else views
+        view_list = _as_list(views)
 
         pages = {"A4": (297.0, 210.0), "A3": (420.0, 297.0)}
         page = pages.get(page_size.upper())
@@ -1162,7 +1328,7 @@ def _render_view(verts, tris, normals, forward, up, px: int):
 
 
 @mcp.tool()
-def render_preview(name: str, views: str = '["iso"]', size_px: int = 600):
+def render_preview(name: str, views: str | list[str] = '["iso"]', size_px: int = 600):
     """Render a shaded PNG preview of a model so its shape can be checked visually.
 
     Returns the image together with the path it was saved to. Views are placed
@@ -1170,7 +1336,7 @@ def render_preview(name: str, views: str = '["iso"]', size_px: int = 600):
 
     Args:
         name: Name of a previously created model
-        views: JSON list of views, e.g. '["iso", "front", "top"]'.
+        views: List of views, e.g. ["iso", "front", "top"].
             Supported: iso (from front-right-top), iso_back (from back-left-top),
             front, back, left, right, top, bottom
         size_px: Width and height of each view in pixels, 100-2000 (default 600)
@@ -1182,7 +1348,7 @@ def render_preview(name: str, views: str = '["iso"]', size_px: int = 600):
         import numpy as np
         from mcp.server.mcpserver import Image
 
-        view_list = json.loads(views) if isinstance(views, str) else views
+        view_list = _as_list(views)
         unknown = [v for v in view_list if v.lower() not in _VIEWS]
         if unknown or not view_list:
             return json.dumps({"success": False, "error": f"Unknown views: {unknown}. Supported: {list(_VIEWS.keys())}"})
@@ -1218,7 +1384,7 @@ def render_preview(name: str, views: str = '["iso"]', size_px: int = 600):
 
 # ── Tier 2: Print Analysis ────────────────────────────────────────────────────
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ONLY)
 def analyze_overhangs(name: str, max_angle: float = 45.0) -> str:
     """Analyze overhang faces that may need support material.
 
@@ -1245,13 +1411,13 @@ def analyze_overhangs(name: str, max_angle: float = 45.0) -> str:
         return json.dumps({"success": False, "error": str(e), "traceback": traceback.format_exc()}, indent=2)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_READ_ONLY)
 def suggest_orientation(name: str) -> str:
     """Suggest optimal print orientation to minimize supports and maximize bed adhesion.
 
     Tests the 6 axis-aligned orientations (each side of the bounding box on the bed)
     and scores each by overhang area, bed contact, and height. Apply the winning
-    rotation with transform_model: {"rotate": <rotation>}.
+    rotation with transform_model: [{"rotate": <rotation>}, {"place_on_bed": true}].
 
     Args:
         name: Name of a previously created model
@@ -1350,18 +1516,18 @@ def shrinkage_compensation(name: str, source_name: str, material: str = "PLA") -
 
 
 @mcp.tool()
-def pack_models(name: str, model_names: str, padding: float = 5.0) -> str:
+def pack_models(name: str, model_names: str | list[str], padding: float = 5.0) -> str:
     """Arrange multiple models compactly on the build plate for batch printing.
 
     Args:
         name: Name for the packed arrangement
-        model_names: JSON list of model names to pack, e.g. '["part_a", "part_b"]'
+        model_names: List of model names to pack, e.g. ["part_a", "part_b"]. Orient each part first.
         padding: Spacing between parts in mm (default 5.0)
     """
     try:
         from build123d import pack, Compound
 
-        names = json.loads(model_names) if isinstance(model_names, str) else model_names
+        names = _as_list(model_names)
         shapes = []
         for n in names:
             if n not in _models:
@@ -1440,7 +1606,9 @@ def add_text(name: str, source_name: str, text: str, face: str = "top",
         name: Name for the resulting model
         source_name: Name of the source model
         text: Text string to add
-        face: Face to place text on - "top", "bottom", "front", "back", "left", "right"
+        face: Side to place text on - "top"/"bottom" (+Z/-Z), "front"/"back" (-Y/+Y),
+            "right"/"left" (+X/-X). Text is centred on that face and reads upright when
+            viewed from that side (check with render_preview using the same view name).
         font_size: Font size in mm (default 10)
         depth: Extrusion depth in mm (default 1.0)
         font: Font name (default "Arial")
@@ -1459,8 +1627,14 @@ def add_text(name: str, source_name: str, text: str, face: str = "top",
 
         # Determine sketch plane and extrude direction based on face
         face_normal = target_face.normal_at()
-        sketch_plane = B3dPlane(origin=(fc.X, fc.Y, fc.Z),
-                                 z_dir=(face_normal.X, face_normal.Y, face_normal.Z))
+        n = (face_normal.X, face_normal.Y, face_normal.Z)
+        # Text reads left to right when looking at the face, with Z up on side faces
+        # and +Y up on the top and bottom.
+        if abs(n[2]) > 0.9:
+            x_dir = (1, 0, 0) if n[2] > 0 else (-1, 0, 0)
+        else:
+            x_dir = (-n[1], n[0], 0)
+        sketch_plane = B3dPlane(origin=(fc.X, fc.Y, fc.Z), x_dir=x_dir, z_dir=n)
 
         with BuildPart() as text_part:
             with BuildSketch(sketch_plane):
@@ -1495,14 +1669,14 @@ def add_text(name: str, source_name: str, text: str, face: str = "top",
 
 
 @mcp.tool()
-def create_threaded_hole(name: str, source_name: str, position: str, thread_spec: str = "M3",
+def create_threaded_hole(name: str, source_name: str, position: str | list[float], thread_spec: str = "M3",
                           depth: float = 10.0, insert: bool = False, direction: str = "-Z") -> str:
     """Add a threaded or heat-set insert hole to a model.
 
     Args:
         name: Name for the resulting model
         source_name: Name of the source model
-        position: JSON [x, y, z] of the hole's opening, on the model surface
+        position: [x, y, z] of the centre of the hole's opening, on the model surface
         thread_spec: ISO metric thread spec - M2, M2.5, M3, M4, M5, M6, M8, M10 (default M3)
         depth: Hole depth in mm, measured from the opening (default 10)
         insert: If true, use heat-set insert diameter instead of tap drill (default false)
@@ -1518,7 +1692,7 @@ def create_threaded_hole(name: str, source_name: str, position: str, thread_spec
     try:
         from build123d import Cylinder, Pos, Rot
 
-        pos = json.loads(position) if isinstance(position, str) else position
+        pos = _as_list(position)
         thread = _ISO_THREAD_TABLE[spec]
         diameter = thread["insert_drill"] if insert else thread["tap_drill"]
         radius = diameter / 2.0
@@ -1565,7 +1739,7 @@ def create_threaded_hole(name: str, source_name: str, position: str, thread_spec
 
 @mcp.tool()
 def create_enclosure(name: str, inner_width: float, inner_depth: float, inner_height: float,
-                      wall: float = 2.0, lid_type: str = "snap", features: str = "[]") -> str:
+                      wall: float = 2.0, lid_type: str = "snap", features: str | list[str] = "[]") -> str:
     """Generate a parametric electronics enclosure with lid.
 
     Creates two models: name_body and name_lid.
@@ -1577,14 +1751,25 @@ def create_enclosure(name: str, inner_width: float, inner_depth: float, inner_he
         inner_height: Interior height (Z) in mm
         wall: Wall thickness in mm (default 2.0)
         lid_type: "snap" for a friction-fit lid with an alignment ridge, "screw" for a
-            flat lid with four M2.5 clearance holes matching the screw posts (default "snap")
-        features: JSON list of features, e.g. '["vent_slots", "screw_posts"]'.
-            Supported: "vent_slots" (back wall), "screw_posts" (M2.5), "cable_hole" (6mm, front wall)
+            flat lid with four M2.5 clearance holes; screw posts are added automatically (default "snap")
+        features: List of features, e.g. ["vent_slots", "cable_hole"].
+            Supported: "vent_slots" (back wall, +Y), "cable_hole" (6mm, front wall, -Y),
+            "screw_posts" (four corner posts reaching the lid, drilled for self-tapping M2.5 screws)
+
+    The body sits on Z=0 centred on X/Y, open side up. The lid is modelled exterior face
+    down, which is how it prints; flip it over to close the box.
     """
     try:
         from build123d import Box, Cylinder, Pos, Rot
 
-        feat_list = json.loads(features) if isinstance(features, str) else features
+        feat_list = _as_list(features)
+        if lid_type not in ("snap", "screw"):
+            return json.dumps({"success": False, "error": f"Unknown lid_type: {lid_type}. Use snap or screw."})
+        known = {"vent_slots", "screw_posts", "cable_hole"}
+        if set(feat_list) - known:
+            return json.dumps({"success": False, "error": f"Unknown features: {sorted(set(feat_list) - known)}. Supported: {sorted(known)}"})
+        if lid_type == "screw" and "screw_posts" not in feat_list:
+            feat_list.append("screw_posts")  # a screw lid needs something to screw into
 
         ow = inner_width + 2 * wall
         od = inner_depth + 2 * wall
@@ -1606,8 +1791,8 @@ def create_enclosure(name: str, inner_width: float, inner_depth: float, inner_he
         # Features
         if "screw_posts" in feat_list:
             post_r = 3.0
-            post_h = inner_height - 1.0
-            hole_r = 1.25  # for M2.5 screw
+            post_h = inner_height + lip_h  # up to the underside of the lid
+            hole_r = _ISO_THREAD_TABLE["M2.5"]["tap_drill"] / 2  # the screw cuts its own thread
             for sx, sy in [(-1, -1), (-1, 1), (1, -1), (1, 1)]:
                 px = sx * (inner_width / 2 - post_r - 1)
                 py = sy * (inner_depth / 2 - post_r - 1)
@@ -1643,14 +1828,12 @@ def create_enclosure(name: str, inner_width: float, inner_depth: float, inner_he
                 ow - 2 * lip_w - lid_clearance - 2 * lip_w, od - 2 * lip_w - lid_clearance - 2 * lip_w, ridge_h)
             lid = lid + (ridge_outer - ridge_inner)
         elif lid_type == "screw":
-            hole_r = 1.5  # M2.5 clearance
+            hole_r = _ISO_THREAD_TABLE["M2.5"]["clearance_drill"] / 2
             for sx, sy in [(-1, -1), (-1, 1), (1, -1), (1, 1)]:
                 px = sx * (inner_width / 2 - 3.0 - 1)
                 py = sy * (inner_depth / 2 - 3.0 - 1)
                 screw_hole = Pos(px, py, wall / 2) * Cylinder(hole_r, wall + 2)
                 lid = lid - screw_hole
-        else:
-            return json.dumps({"success": False, "error": f"Unknown lid_type: {lid_type}. Use snap or screw."})
 
         body_entry = _shape_to_model_entry(body, code=f"enclosure body {inner_width}x{inner_depth}x{inner_height}")
         lid_entry = _shape_to_model_entry(lid, code=f"enclosure lid for {name}")
@@ -1673,7 +1856,7 @@ def create_enclosure(name: str, inner_width: float, inner_depth: float, inner_he
 
 
 @mcp.tool()
-def split_model_by_color(name: str, source_name: str, assignments: str) -> str:
+def split_model_by_color(name: str, source_name: str, assignments: str | list[dict]) -> str:
     """Split a model into separate STL files by face direction for multi-color printing.
 
     Each directional assignment takes a slab of the model `depth` mm thick at that side
@@ -1683,10 +1866,10 @@ def split_model_by_color(name: str, source_name: str, assignments: str) -> str:
     Args:
         name: Base name for the output files
         source_name: Name of the source model
-        assignments: JSON list of color assignments, applied in order, e.g.
+        assignments: List of color assignments, applied in order, e.g.
             '[{"faces": "top", "color": "#FF0000", "filament": 1, "depth": 0.8},
               {"faces": "rest", "color": "#FFFFFF", "filament": 0}]'
-            faces: "top", "bottom", "front", "back", "left", "right", or "rest".
+            faces: "top"/"bottom" (+Z/-Z), "front"/"back" (-Y/+Y), "right"/"left" (+X/-X), or "rest".
             depth: slab thickness in mm (default 0.8).
     """
     if source_name not in _models:
@@ -1696,7 +1879,7 @@ def split_model_by_color(name: str, source_name: str, assignments: str) -> str:
         from build123d import Box, Pos
 
         shape = _models[source_name]["shape"]
-        assigns = json.loads(assignments) if isinstance(assignments, str) else assignments
+        assigns = _as_list(assignments)
 
         bb = shape.bounding_box()
         size = max(bb.max.X - bb.min.X, bb.max.Y - bb.min.Y, bb.max.Z - bb.min.Z) * 2 + 100
@@ -1711,9 +1894,9 @@ def split_model_by_color(name: str, source_name: str, assignments: str) -> str:
             if face_dir == "bottom":
                 return Pos(cx, cy, bb.min.Z + d / 2) * Box(size, size, d)
             if face_dir == "front":
-                return Pos(cx, bb.max.Y - d / 2, cz) * Box(size, d, size)
-            if face_dir == "back":
                 return Pos(cx, bb.min.Y + d / 2, cz) * Box(size, d, size)
+            if face_dir == "back":
+                return Pos(cx, bb.max.Y - d / 2, cz) * Box(size, d, size)
             if face_dir == "right":
                 return Pos(bb.max.X - d / 2, cy, cz) * Box(d, size, size)
             if face_dir == "left":
@@ -1772,20 +1955,21 @@ def split_model_by_color(name: str, source_name: str, assignments: str) -> str:
 # ── Tier 3: Parametric Components ─────────────────────────────────────────────
 
 @mcp.tool()
-def create_snap_fit(name: str, snap_type: str = "cantilever", params: str = "{}") -> str:
+def create_snap_fit(name: str, snap_type: str = "cantilever", params: str | dict = "{}") -> str:
     """Generate a snap-fit joint component for assembly.
 
     Args:
         name: Name for the snap-fit model
         snap_type: Joint type - "cantilever" (default)
-        params: JSON parameters. For cantilever:
+        params: Dimensions in mm as a dict (JSON string also accepted). For cantilever:
             beam_length (10), beam_width (5), beam_thickness (1.5),
-            hook_depth (1.0), hook_length (2.0), clearance (0.2)
+            hook_depth (1.0), hook_length (2.0).
+            The beam stands along +Z on a base tab, with the hook facing +X at the tip.
     """
     try:
         from build123d import Box, Pos
 
-        p = json.loads(params) if isinstance(params, str) else params
+        p = _as_json(params) or {}
 
         if snap_type == "cantilever":
             bl = p.get("beam_length", 10.0)
@@ -1872,7 +2056,7 @@ def create_gear(name: str, module: float = 1.0, teeth: int = 20, pressure_angle:
 
 
 @mcp.tool()
-def create_hinge(name: str, hinge_type: str = "pin", params: str = "{}") -> str:
+def create_hinge(name: str, hinge_type: str = "pin", params: str | dict = "{}") -> str:
     """Generate a pin hinge assembly.
 
     Creates three models: name_leaf_a, name_leaf_b, and name_pin. The leaves are
@@ -1882,7 +2066,7 @@ def create_hinge(name: str, hinge_type: str = "pin", params: str = "{}") -> str:
     Args:
         name: Base name for the hinge parts
         hinge_type: Hinge type - "pin" (default)
-        params: JSON parameters:
+        params: Dimensions in mm as a dict (JSON string also accepted):
             width (30), leaf_length (20), leaf_thickness (2),
             pin_diameter (3), clearance (0.3), barrel_count (3)
     """
@@ -1892,7 +2076,7 @@ def create_hinge(name: str, hinge_type: str = "pin", params: str = "{}") -> str:
     try:
         from build123d import Box, Cylinder, Pos, Rot
 
-        p = json.loads(params) if isinstance(params, str) else params
+        p = _as_json(params) or {}
         width = p.get("width", 30.0)
         leaf_len = p.get("leaf_length", 20.0)
         leaf_t = p.get("leaf_thickness", 2.0)
@@ -1965,6 +2149,9 @@ def create_dovetail(name: str, dovetail_type: str = "male", width: float = 20.0,
     try:
         from build123d import Box, Pos, BuildPart, BuildSketch, BuildLine, Plane as B3dPlane, Line, make_face, extrude
 
+        if dovetail_type not in ("male", "female"):
+            return json.dumps({"success": False, "error": f"Unknown dovetail_type: {dovetail_type}. Use male or female."})
+        spec_height = height
         angle_rad = math.radians(angle)
         taper = height * math.tan(angle_rad)
         top_half = width / 2 + taper
@@ -2002,7 +2189,7 @@ def create_dovetail(name: str, dovetail_type: str = "male", width: float = 20.0,
             "name": name,
             "type": dovetail_type,
             "width": width,
-            "height": height,
+            "height": spec_height,
             "depth": depth,
             "angle": angle,
             "clearance": clearance,
@@ -2015,21 +2202,22 @@ def create_dovetail(name: str, dovetail_type: str = "male", width: float = 20.0,
 
 
 @mcp.tool()
-def generate_label(name: str, text: str, size: str = "[60, 20, 2]", font_size: float = 8.0,
+def generate_label(name: str, text: str, size: str | list[float] = "[60, 20, 2]", font_size: float = 8.0,
                     qr_data: str = "") -> str:
     """Generate a 3D-printable label with embossed text and optional QR code.
 
     Args:
         name: Name for the label model
         text: Text to emboss on the label
-        size: JSON [width, height, thickness] in mm (default [60, 20, 2])
-        font_size: Font size in mm (default 8)
+        size: [width, height, thickness] in mm (default [60, 20, 2])
+        font_size: Font size in mm (default 8). Reduced automatically if the text would not
+            fit on the plate; the response reports font_size_used and a warning.
         qr_data: Data to encode as QR code (optional, empty string to skip)
     """
     try:
         from build123d import Box, Pos, BuildPart, BuildSketch, Text as B3dText, Plane as B3dPlane, extrude
 
-        dims = json.loads(size) if isinstance(size, str) else size
+        dims = _as_list(size)
         w, h, t = dims[0], dims[1], dims[2]
         text_depth = 0.6
 
@@ -2070,13 +2258,35 @@ def generate_label(name: str, text: str, size: str = "[60, 20, 2]", font_size: f
                     my = qr_bottom + (n - 1 - row + 0.5) * module_size
                     qr_boxes.append(Pos(mx, my, t + text_depth / 2) * Box(run * module_size, module_size, text_depth))
 
-        # Embossed text, centred in the space left of the QR code
-        text_x = -(qr_area + 2) / 2 if qr_boxes else 0.0
-        with BuildPart() as text_part:
-            with BuildSketch(B3dPlane.XY.offset(t)):
-                B3dText(text, font_size)
-            extrude(amount=text_depth)
-        result = plate + Pos(text_x, 0, 0) * text_part.part
+        # Embossed text, centred in the space left of the QR code and shrunk to fit if needed
+        margin = 2.0
+        qr_width = qr_area + margin if qr_boxes else 0.0
+        text_x = -qr_width / 2
+        avail_w = w - 2 * margin - qr_width
+        avail_h = h - 2 * margin
+        if avail_w <= 0 or avail_h <= 0:
+            return json.dumps({"success": False, "error": f"A {w}x{h}mm label is too small for text with {margin}mm margins."})
+
+        def make_text(fs: float):
+            with BuildPart() as text_part:
+                with BuildSketch(B3dPlane.XY.offset(t)):
+                    B3dText(text, fs)
+                extrude(amount=text_depth)
+            return text_part.part
+
+        used_font_size = font_size
+        text_solid = make_text(used_font_size)
+        tbb = text_solid.bounding_box()
+        fit = min(avail_w / (tbb.max.X - tbb.min.X), avail_h / (tbb.max.Y - tbb.min.Y))
+        warnings = []
+        if fit < 1:
+            used_font_size = round(font_size * fit * 0.98, 2)
+            text_solid = make_text(used_font_size)
+            warnings.append(f"Text did not fit at {font_size}mm; font size reduced to {used_font_size}mm. "
+                            "Use a larger `size` to keep the requested font size.")
+            if used_font_size < 3:
+                warnings.append("Text under 3mm tall prints poorly with a 0.4mm nozzle.")
+        result = plate + Pos(text_x, 0, 0) * text_solid
         if qr_boxes:
             result = result.fuse(*qr_boxes)
 
@@ -2092,6 +2302,8 @@ def generate_label(name: str, text: str, size: str = "[60, 20, 2]", font_size: f
             "name": name,
             "text": text,
             "size_mm": dims,
+            "font_size_used": used_font_size,
+            "warnings": warnings,
             "has_qr": bool(qr_boxes),
             "stl_path": stl_path,
             "bbox": entry["bbox"],
@@ -2104,7 +2316,7 @@ def generate_label(name: str, text: str, size: str = "[60, 20, 2]", font_size: f
 
 # ── Tier 3: Community ─────────────────────────────────────────────────────────
 
-@mcp.tool()
+@mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=True))
 def search_models(query: str, source: str = "thingiverse", max_results: int = 10) -> str:
     """Search for 3D models on Thingiverse.
 
@@ -2177,13 +2389,13 @@ def _ensure_exported(name: str, fmt: str = "stl") -> str:
     return path
 
 
-@mcp.tool()
+@mcp.tool(annotations=_PUBLISH)
 def publish_github_release(
     name: str,
     repo: str,
     tag: str,
     description: str = "",
-    formats: str = '["stl", "step"]',
+    formats: str | list[str] = '["stl", "step"]',
     draft: bool = False,
 ) -> str:
     """Publish a model to GitHub Releases.
@@ -2196,14 +2408,14 @@ def publish_github_release(
         repo: GitHub repo in "owner/repo" format (e.g. "brs077/my-models")
         tag: Release tag (e.g. "v1.0.0" or "box-v1")
         description: Release description/notes
-        formats: JSON list of formats to upload (default: ["stl", "step"])
+        formats: List of formats to upload: stl, step, 3mf (default: ["stl", "step"])
         draft: If True, create as draft release
     """
     try:
         import subprocess
         import shutil
 
-        fmt_list = json.loads(formats) if isinstance(formats, str) else formats
+        fmt_list = _as_list(formats)
 
         # Export files
         files = []
@@ -2312,12 +2524,12 @@ def publish_github_release(
         return json.dumps({"success": False, "error": str(e), "traceback": traceback.format_exc()}, indent=2)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_PUBLISH)
 def publish_thingiverse(
     name: str,
     title: str,
     description: str = "",
-    tags: str = '["3dprinting"]',
+    tags: str | list[str] = '["3dprinting"]',
     category: str = "3D Printing",
     is_wip: bool = True,
 ) -> str:
@@ -2332,7 +2544,7 @@ def publish_thingiverse(
         name: Model name (must exist in current session)
         title: Thing title on Thingiverse
         description: Thing description (supports markdown)
-        tags: JSON list of tags (e.g. '["box", "organizer"]')
+        tags: List of tags, e.g. ["box", "organizer"]
         category: Thingiverse category name
         is_wip: If True, publish as work-in-progress (default: True for safety)
     """
@@ -2348,7 +2560,7 @@ def publish_thingiverse(
             }, indent=2)
 
         stl_path = _ensure_exported(name, "stl")
-        tag_list = json.loads(tags) if isinstance(tags, str) else tags
+        tag_list = _as_list(tags)
 
         # Step 1: Create the Thing
         thing_data = json.dumps({
@@ -2450,12 +2662,12 @@ def publish_thingiverse(
         return json.dumps({"success": False, "error": str(e), "traceback": traceback.format_exc()}, indent=2)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_PUBLISH)
 def publish_myminifactory(
     name: str,
     title: str,
     description: str = "",
-    tags: str = '["3dprinting"]',
+    tags: str | list[str] = '["3dprinting"]',
     category_id: int = 0,
 ) -> str:
     """Publish a model to MyMiniFactory.
@@ -2469,7 +2681,7 @@ def publish_myminifactory(
         name: Model name (must exist in current session)
         title: Object title on MyMiniFactory
         description: Object description
-        tags: JSON list of tags
+        tags: List of tags
         category_id: MyMiniFactory category ID (0 = uncategorized)
     """
     try:
@@ -2484,7 +2696,7 @@ def publish_myminifactory(
             }, indent=2)
 
         stl_path = _ensure_exported(name, "stl")
-        tag_list = json.loads(tags) if isinstance(tags, str) else tags
+        tag_list = _as_list(tags)
 
         # Step 1: Create the object
         object_data = json.dumps({
@@ -2551,12 +2763,12 @@ def publish_myminifactory(
         return json.dumps({"success": False, "error": str(e), "traceback": traceback.format_exc()}, indent=2)
 
 
-@mcp.tool()
+@mcp.tool(annotations=_PUBLISH)
 def publish_cults3d(
     name: str,
     title: str,
     description: str = "",
-    tags: str = '["3dprinting"]',
+    tags: str | list[str] = '["3dprinting"]',
     license: str = "creative_commons_attribution",
     free: bool = True,
     price_cents: int = 0,
@@ -2574,7 +2786,7 @@ def publish_cults3d(
         name: Model name (must exist in current session)
         title: Creation title on Cults3D
         description: Creation description (HTML allowed)
-        tags: JSON list of tags
+        tags: List of tags
         license: License type (e.g. "creative_commons_attribution")
         free: If True, publish as free model
         price_cents: Price in cents (only used if free=False)
@@ -2592,7 +2804,7 @@ def publish_cults3d(
             }, indent=2)
 
         stl_path = _ensure_exported(name, "stl")
-        tag_list = json.loads(tags) if isinstance(tags, str) else tags
+        tag_list = _as_list(tags)
 
         # Cults3D uses GraphQL with Basic Auth (api_key as username, empty password)
         auth_str = base64.b64encode(f"{api_key}:".encode()).decode()
