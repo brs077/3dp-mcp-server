@@ -164,3 +164,21 @@ def test_mating_gears_share_the_stated_centre_distance(call):
 def test_printer_presets_named_in_the_skill(call):
     assert call(s.set_printer, "prusa_mk4")["active"]["build_volume"] == [250, 210, 220]
     assert call(s.set_printer, build_volume=[300, 300, 400])["active"]["build_volume"] == [300, 300, 400]
+
+
+# ── generated documentation ──────────────────────────────────────────────────
+
+def test_docs_folder_matches_tools_md():
+    import subprocess
+    import sys
+    root = os.path.dirname(SKILLS_DIR.rstrip(os.sep).rsplit(os.sep, 1)[0])
+    check = subprocess.run([sys.executable, os.path.join(root, "scripts", "build_docs.py"), "--check"],
+                           capture_output=True, text=True)
+    assert check.returncode == 0, check.stdout
+
+
+def test_tools_md_documents_exactly_the_registered_tools():
+    root = os.path.dirname(SKILLS_DIR.rstrip(os.sep).rsplit(os.sep, 1)[0])
+    documented = re.findall(r"^### `([a-z_0-9]+)`", read(os.path.join(root, "TOOLS.md")), re.M)
+    assert sorted(documented) == sorted(TOOL_NAMES)
+    assert len(documented) == len(set(documented))

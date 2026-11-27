@@ -1,3 +1,5 @@
+<!-- Generated from TOOLS.md by scripts/build_docs.py. Do not edit by hand. -->
+
 # `shrinkage_compensation`
 
 **Category:** Utility
@@ -8,7 +10,7 @@ Scale a model to compensate for material shrinkage after printing. Applies a uni
 |-----------|------|---------|-------------|
 | `name` | string | *required* | Name for the compensated model |
 | `source_name` | string | *required* | Name of the existing model |
-| `material` | string | `"PLA"` | Material type (determines shrinkage rate) |
+| `material` | string | `"PLA"` | Material type (determines shrinkage rate); case-insensitive |
 
 **Shrinkage rates by material:**
 
@@ -38,12 +40,14 @@ Scale a model to compensate for material shrinkage after printing. Applies a uni
 
 ```json
 {
+  "success": true,
   "name": "housing_comp",
+  "source": "housing",
   "material": "ABS",
-  "shrinkage_percent": 0.7,
+  "shrinkage_pct": 0.7,
   "scale_factor": 1.00705,
-  "original_volume_mm3": 52400.00,
-  "compensated_volume_mm3": 53510.00
+  "original_bbox": { "min": [-40.0, -30.0, 0.0], "max": [40.0, 30.0, 35.0], "size": [80.0, 60.0, 35.0] },
+  "compensated_bbox": { "min": [-40.282, -30.211, 0.0], "max": [40.282, 30.211, 35.247], "size": [80.564, 60.423, 35.247] }
 }
 ```
 

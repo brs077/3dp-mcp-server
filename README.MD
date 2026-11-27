@@ -157,7 +157,7 @@ Six workflow skills in `.claude/skills/` guide Claude through common jobs. They 
 | `publish_myminifactory` | Create object and upload STL to MyMiniFactory |
 | `publish_cults3d` | Create listing on Cults3D via GraphQL API |
 
-See [TOOLS.md](TOOLS.md) for parameters, examples, and response formats.
+See [TOOLS.md](TOOLS.md) for parameters, examples, and response formats, or [docs/](docs/README.md) for the same reference as one page per tool.
 
 A few conventions hold across all tools:
 
@@ -186,6 +186,8 @@ python -m pytest tests
 ```
 
 `tests/test_tools.py` runs every tool except the network calls of the search and publish tools, which need credentials. `tests/test_skills.py` checks the skills in `.claude/skills/` against the server.
+
+`TOOLS.md` is the source for the tool documentation. The per-tool pages under [`docs/`](docs/README.md) are generated from it; after editing `TOOLS.md`, run `python scripts/build_docs.py`. The tests fail if the two are out of step.
 
 ## Uninstall
 

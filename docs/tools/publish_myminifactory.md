@@ -1,36 +1,31 @@
-# publish_myminifactory
+<!-- Generated from TOOLS.md by scripts/build_docs.py. Do not edit by hand. -->
+
+# `publish_myminifactory`
+
+**Category:** Publishing
 
 Create an object on MyMiniFactory and upload the STL file.
-
-## Parameters
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
 | `name` | string | Yes | — | Model name (must exist in current session) |
 | `title` | string | Yes | — | Object title on MyMiniFactory |
 | `description` | string | No | `""` | Object description |
-| `tags` | string | No | `'["3dprinting"]'` | JSON list of tags |
-| `category_id` | int | No | `0` | MyMiniFactory category ID (0 = uncategorized) |
+| `tags` | list | No | `["3dprinting"]` | List of tags |
+| `category_id` | int | No | `0` | MyMiniFactory category ID |
 
-## Authentication
+**Authentication:** Requires `MYMINIFACTORY_TOKEN` environment variable (OAuth access token from https://www.myminifactory.com/api-documentation).
 
-Requires `MYMINIFACTORY_TOKEN` environment variable — an OAuth access token.
-
-Register at https://www.myminifactory.com/api-documentation for API access.
-
-## Example
-
+**Example:**
 ```
 publish_myminifactory(
     name="gear_20t",
     title="20-Tooth Spur Gear Module 1",
-    description="Involute spur gear, module 1, 20 teeth, 5mm thick.",
-    tags='["gear", "mechanical", "spur"]'
+    tags='["gear", "mechanical"]'
 )
 ```
 
-## Response
-
+**Response:**
 ```json
 {
   "success": true,
@@ -42,3 +37,7 @@ publish_myminifactory(
   "note": "Published as draft. Visit MyMiniFactory to add images, set category, and publish."
 }
 ```
+
+---
+
+[Back to Tool Index](../README.md)

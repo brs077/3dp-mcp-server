@@ -1,3 +1,5 @@
+<!-- Generated from TOOLS.md by scripts/build_docs.py. Do not edit by hand. -->
+
 # `combine_models`
 
 **Category:** Transform & Combine
@@ -29,9 +31,13 @@ Perform a Boolean operation between two models.
 
 ```json
 {
+  "success": true,
   "name": "bracket_with_hole",
-  "bbox": { "x": 40.0, "y": 20.0, "z": 15.0 },
-  "volume_mm3": 4100.20
+  "operation": "subtract",
+  "model_a": "bracket",
+  "model_b": "cylinder_cutout",
+  "bbox": { "min": [-20.0, -10.0, -2.5], "max": [20.0, 10.0, 7.5], "size": [40.0, 20.0, 10.0] },
+  "volume": 4100.2
 }
 ```
 
