@@ -607,6 +607,9 @@ def test_dovetail_pair_fits_and_reports_requested_height(call):
 
 def test_server_describes_itself_to_clients():
     import asyncio
+    assert s.__version__ == "2.0.0"
+    with open(os.path.join(os.path.dirname(s.__file__), "README.MD"), encoding="utf-8") as f:
+        assert f"Version {s.__version__}" in f.read()
     assert "render_preview" in s.mcp.instructions
     tools = {t.name: t for t in asyncio.run(s.mcp.list_tools())}
     assert tools["measure_model"].annotations.read_only_hint

@@ -10,6 +10,8 @@ import traceback
 from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 
+__version__ = "2.0.0"
+
 _INSTRUCTIONS = """\
 CAD modelling for FDM 3D printing with build123d. All dimensions are millimetres.
 
@@ -35,7 +37,7 @@ Conventions:
 - Files are written under outputs/<model name>/.
 """
 
-mcp = MCPServer("3dp-mcp-server", instructions=_INSTRUCTIONS)
+mcp = MCPServer("3dp-mcp-server", version=__version__, instructions=_INSTRUCTIONS)
 
 _READ_ONLY = ToolAnnotations(read_only_hint=True, open_world_hint=False)
 _PUBLISH = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=True)

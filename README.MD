@@ -1,13 +1,24 @@
 # 3DP MCP Server
 
-MCP server that gives Claude the ability to create 3D-printable CAD models using build123d. Outputs STL/STEP files ready for slicing in Bambu Studio.
+MCP server that gives Claude the ability to create 3D-printable CAD models using build123d. Outputs STL, STEP, and 3MF files ready for slicing in Bambu Studio, OrcaSlicer, or PrusaSlicer.
+
+**Version 2.0.0** — see [What's new in 2.0](#whats-new-in-20), including two breaking changes.
+
+With it, Claude can:
+
+- model a part from a description, then look at a rendered preview of the result
+- check printability: measured wall thickness, overhangs, fit on your printer's bed
+- pick a print orientation, split or pack parts, and estimate filament, cost, and time
+- generate enclosures, hinges, gears, dovetails, snap-fits, threaded holes, and labels
+- import and modify existing STL, 3MF, and STEP files
+- publish to GitHub Releases, Thingiverse, MyMiniFactory, or Cults3D
 
 ## Quick Setup
 
 ### macOS
 
 ```bash
-git clone https://github.com/yourusername/3dp-mcp-server.git
+git clone https://github.com/brs077/3dp-mcp-server.git
 cd 3dp-mcp-server
 bash setup.sh
 ```
@@ -19,12 +30,60 @@ bash setup.sh
 **Option B** — Run from PowerShell:
 
 ```powershell
-git clone https://github.com/yourusername/3dp-mcp-server.git
+git clone https://github.com/brs077/3dp-mcp-server.git
 cd 3dp-mcp-server
 powershell -ExecutionPolicy Bypass -File setup.ps1
 ```
 
 That's it. Start a new Claude Code session and ask it to create a model.
+
+Upgrading from 1.x: pull, then re-run the setup script. It reinstalls the dependencies at the versions 2.0 needs (`mcp` 2.x, `build123d` 0.13.x).
+
+## What's new in 2.0
+
+**Breaking changes**
+
+- **Side names are unified.** `front`/`back` now mean −Y/+Y in `add_text`, `shell_model`, and `split_model_by_color`, matching the preview and drawing views. In 1.x these three tools treated `front` as +Y.
+- **Requires `mcp` 2.x and `build123d` 0.13.x.** Versions are capped in `requirements.txt`.
+
+Smaller behaviour changes: `create_threaded_hole` measures depth from the hole's opening; `create_hinge` also produces a pin; `create_gear` needs `bd_warehouse` and no longer falls back to an approximate shape; model names are restricted to letters, digits, `_`, `-` and `.`.
+
+**New tools**
+
+- `render_preview` — shaded PNG of the model, returned to Claude as an image
+- `fillet_model`, `chamfer_model` — round or bevel edges of an existing model
+- `set_printer` — printer presets or a custom build volume
+- `delete_model` — free memory in long sessions
+
+**Fixed**
+
+- Six tools that failed on every call with current `build123d`: `transform_model`, `shell_model`, `section_view`, `export_drawing`, 3MF export, and `convert_format`
+- Overhang detection was inverted; `suggest_orientation` was scoring on the wrong data
+- Geometry that reported success but was wrong: threaded holes at half depth, enclosure vents and holes that did not go through, hinge leaves that overlapped, a colour split that did not split, debossed text that cut nothing, sideways text on side faces
+- `estimate_print` could report more filament than the model's volume and gave unrealistic times
+- Helper functions in `create_model` code, STL imports with zero volume, splitting a model away from the origin
+
+**Improved**
+
+- `analyze_printability` measures minimum wall thickness and checks fit against the selected printer
+- List and object parameters accept native JSON values as well as JSON strings
+- `transform_model` has a `place_on_bed` operation
+- Errors in model code report the failing line
+- QR labels build in about a second instead of a minute
+- A test suite covers every tool except the network calls of search and publish
+
+## Skills
+
+Six workflow skills in `.claude/skills/` guide Claude through common jobs. They load automatically when Claude Code is run inside this repository; copy the folders to `~/.claude/skills/` to use them everywhere.
+
+| Skill | Use it for |
+|-------|------------|
+| `design-printable-part` | Modelling a new part: write, preview, check, fix, export |
+| `design-enclosure` | Cases and project boxes for boards and electronics |
+| `design-mating-parts` | Joints, clearances, fasteners, hinges, gears |
+| `remix-existing-model` | Importing and modifying STL, 3MF, or STEP files |
+| `prepare-print` | Orientation, supports, bed fit, packing, multi-colour, estimates |
+| `publish-model` | Sharing a finished model |
 
 ## Tools (38)
 
