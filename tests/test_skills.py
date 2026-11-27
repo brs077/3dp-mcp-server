@@ -312,3 +312,26 @@ def test_documented_counts_match_the_server():
         assert f"`{os.path.basename(os.path.dirname(path))}`" in readme
     for tool in TOOL_NAMES:
         assert f"| `{tool}` |" in readme, tool
+
+
+def test_mcp_server_launch_config_for_plugin_and_checkout():
+    """Two launch configs on purpose; see the comment in each assertion.
+
+    Checked against Claude Code 2.1: `${CLAUDE_PLUGIN_ROOT:-.}` in one shared file does not
+    work, because inside a plugin only the exact text `${CLAUDE_PLUGIN_ROOT}` is substituted.
+    """
+    import json as _json
+
+    # Installed as a plugin: the manifest's server is used, rooted at the plugin directory.
+    manifest = _json.loads(read(os.path.join(REPO_ROOT, ".claude-plugin", "plugin.json")))
+    assert manifest["mcpServers"]["3dp-mcp-server"]["args"] == [
+        "run",
+        "--directory",
+        "${CLAUDE_PLUGIN_ROOT}",
+        "threedp-mcp",
+    ]
+    # Opened as a plain checkout: the project config must not depend on a plugin-only variable.
+    project = _json.loads(read(os.path.join(REPO_ROOT, ".mcp.json")))
+    args = project["mcpServers"]["3dp-mcp-server"]["args"]
+    assert args == ["run", "--directory", ".", "threedp-mcp"]
+    assert "CLAUDE_PLUGIN_ROOT" not in read(os.path.join(REPO_ROOT, ".mcp.json"))

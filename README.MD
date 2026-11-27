@@ -54,6 +54,8 @@ claude mcp add 3dp-mcp-server -- uv run --directory "$(pwd)" threedp-mcp
 
 Without uv, `bash setup.sh` creates a virtual environment with pip, installs the package, and registers the server with Claude Code.
 
+If you run Claude Code inside the cloned repository, you can skip the `claude mcp add` step: the repository's `.mcp.json` offers the server as a project server, and Claude Code asks you to approve it on first start.
+
 To load the repository as a local plugin instead (tools and skills):
 
 ```bash

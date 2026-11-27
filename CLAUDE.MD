@@ -50,6 +50,14 @@ examples against the server, so update the skill when a tool's behaviour changes
 The version is recorded in `src/threedp_mcp/__init__.py`, `pyproject.toml`, `plugin.json`,
 `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json`; a test checks they agree.
 
+## How the server is launched
+
+- Installed as a plugin: `.claude-plugin/plugin.json` declares the MCP server with `${CLAUDE_PLUGIN_ROOT}`.
+- Opened as a checkout: `.mcp.json` declares the same server with `--directory .`.
+
+Keep both. A single file using `${CLAUDE_PLUGIN_ROOT:-.}` breaks the plugin: inside a plugin only the
+exact text `${CLAUDE_PLUGIN_ROOT}` is substituted, so the default would be used instead.
+
 ## Tool Module Pattern
 
 Each tool module exports `register(mcp, models, output_dir)`. Tools are closures over the shared
