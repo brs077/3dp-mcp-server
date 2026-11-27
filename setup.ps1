@@ -72,7 +72,7 @@ if ($LASTEXITCODE -ne 0) {
     exit 1
 }
 
-& $VenvPip install "build123d>=0.7" "mcp[cli]>=1.0" "bd_warehouse" "qrcode>=7.0" -q
+& $VenvPip install -r (Join-Path $ScriptDir "requirements.txt") -q
 if ($LASTEXITCODE -ne 0) {
     Write-Host "[ERROR] Failed to install dependencies." -ForegroundColor Red
     exit 1

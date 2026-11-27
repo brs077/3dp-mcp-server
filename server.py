@@ -22,8 +22,22 @@ _MATERIAL_PROPERTIES = {
     "ABS":   {"density": 1.04, "shrinkage": 0.007},
     "ASA":   {"density": 1.07, "shrinkage": 0.005},
     "TPU":   {"density": 1.21, "shrinkage": 0.005},
-    "Nylon": {"density": 1.14, "shrinkage": 0.015},
+    "NYLON": {"density": 1.14, "shrinkage": 0.015},
 }
+
+# Build volumes in mm (X, Y, Z)
+_PRINTER_PROFILES = {
+    "bambu_x1c":     {"label": "Bambu Lab X1C", "build_volume": [256, 256, 256]},
+    "bambu_p1s":     {"label": "Bambu Lab P1S", "build_volume": [256, 256, 256]},
+    "bambu_a1":      {"label": "Bambu Lab A1", "build_volume": [256, 256, 256]},
+    "bambu_a1_mini": {"label": "Bambu Lab A1 mini", "build_volume": [180, 180, 180]},
+    "prusa_mk4":     {"label": "Prusa MK4", "build_volume": [250, 210, 220]},
+    "prusa_mini":    {"label": "Prusa MINI+", "build_volume": [180, 180, 180]},
+    "ender3":        {"label": "Creality Ender-3", "build_volume": [220, 220, 250]},
+    "voron_2.4_350": {"label": "Voron 2.4 (350)", "build_volume": [350, 350, 340]},
+}
+_printer: dict = dict(_PRINTER_PROFILES.get(
+    os.environ.get("THREEDP_PRINTER", "bambu_x1c").lower(), _PRINTER_PROFILES["bambu_x1c"]))
 
 _ISO_THREAD_TABLE = {
     "M2":   {"tap_drill": 1.6,  "insert_drill": 3.2,  "clearance_drill": 2.4},
@@ -58,14 +72,64 @@ def _shape_to_model_entry(shape, code: str = "") -> dict:
 
 
 def _run_build123d_code(code: str) -> dict:
-    local_ns: dict = {}
-    exec_globals = {"__builtins__": __builtins__}
-    exec(code, exec_globals, local_ns)
+    # A single namespace, so functions defined in the code can see its imports.
+    ns: dict = {"__builtins__": __builtins__}
+    exec(code, ns)
 
-    if "result" not in local_ns:
+    if "result" not in ns:
         raise ValueError("Code must assign the final shape to a variable called `result`")
 
-    return _shape_to_model_entry(local_ns["result"], code)
+    return _shape_to_model_entry(ns["result"], code)
+
+
+def _not_found(name: str) -> str:
+    return json.dumps({"success": False, "error": f"Model '{name}' not found. Available: {list(_models.keys())}"})
+
+
+def _model_path(name: str, fmt: str, suffix: str = "") -> str:
+    model_dir = os.path.join(OUTPUT_DIR, name)
+    os.makedirs(model_dir, exist_ok=True)
+    return os.path.join(model_dir, f"{name}{suffix}.{fmt}")
+
+
+def _export_shape(shape, path: str) -> None:
+    """Export a shape; the format is taken from the file extension."""
+    ext = os.path.splitext(path)[1].lower().lstrip(".")
+    if ext == "stl":
+        from build123d import export_stl
+        export_stl(shape, path)
+    elif ext in ("step", "stp"):
+        from build123d import export_step
+        export_step(shape, path)
+    elif ext == "brep":
+        from build123d import export_brep
+        export_brep(shape, path)
+    elif ext == "3mf":
+        from build123d import Mesher
+        mesher = Mesher()
+        mesher.add_shape(shape)
+        mesher.write(path)
+    else:
+        raise ValueError(f"Unsupported export format: {ext}. Use stl, step, 3mf, or brep.")
+
+
+def _import_shape(path: str):
+    """Import a shape; the format is taken from the file extension."""
+    ext = os.path.splitext(path)[1].lower().lstrip(".")
+    if ext in ("stl", "3mf"):
+        # Mesher returns closed meshes as solids, so volume and booleans work.
+        from build123d import Compound, Mesher
+        shapes = Mesher().read(path)
+        if not shapes:
+            raise ValueError(f"No geometry found in {path}")
+        return shapes[0] if len(shapes) == 1 else Compound(children=list(shapes))
+    if ext in ("step", "stp"):
+        from build123d import import_step
+        return import_step(path)
+    if ext == "brep":
+        from build123d import import_brep
+        return import_brep(path)
+    raise ValueError(f"Unsupported import format: {ext}. Use stl, 3mf, step, stp, or brep.")
 
 
 def _select_face(shape, direction: str):
@@ -85,37 +149,119 @@ def _select_face(shape, direction: str):
     return max(all_faces, key=key_fn)
 
 
-def _compute_overhangs(shape, max_angle_deg: float = 45.0) -> dict:
-    """Compute overhang statistics for a shape. Returns dict with faces, areas, angles."""
-    threshold_rad = math.radians(max_angle_deg)
-    all_faces = shape.faces()
-    total_area = 0.0
-    overhang_faces = []
-    overhang_area = 0.0
+def _face_samples(shape) -> list[dict]:
+    """Sample every face: one point for planar faces, one per mesh triangle for curved ones.
 
-    for i, face in enumerate(all_faces):
-        area = face.area
-        total_area += area
+    Each sample carries the face index, outward normal, position, and the area it represents.
+    """
+    from build123d import GeomType
+
+    bb = shape.bounding_box()
+    tolerance = max(max(bb.max.X - bb.min.X, bb.max.Y - bb.min.Y, bb.max.Z - bb.min.Z) * 0.005, 0.01)
+
+    samples = []
+    for i, face in enumerate(shape.faces()):
         try:
-            normal = face.normal_at()
+            if face.geom_type == GeomType.PLANE:
+                n, p = face.normal_at(), face.center()
+                samples.append({"face": i, "normal": (n.X, n.Y, n.Z), "point": (p.X, p.Y, p.Z), "area": face.area})
+                continue
+            verts, tris = face.tessellate(tolerance)
         except Exception:
             continue
-        if normal.Z < 0:
-            cos_val = min(abs(normal.Z), 1.0)
-            angle_from_vertical = math.acos(cos_val)
-            if angle_from_vertical > threshold_rad:
-                angle_deg = math.degrees(angle_from_vertical)
-                overhang_faces.append({"index": i, "area": round(area, 2), "angle_deg": round(angle_deg, 1)})
-                overhang_area += area
+        for ia, ib, ic in tris:
+            a, b, c = verts[ia], verts[ib], verts[ic]
+            cross = (b - a).cross(c - a)
+            length = cross.length
+            if length < 1e-12:
+                continue
+            centroid = (a + b + c) / 3
+            samples.append({
+                "face": i,
+                "normal": (cross.X / length, cross.Y / length, cross.Z / length),
+                "point": (centroid.X, centroid.Y, centroid.Z),
+                "area": length / 2,
+            })
+    return samples
 
+
+def _overhang_stats(samples: list[dict], up: tuple, floor: float, max_angle_deg: float = 45.0) -> dict:
+    """Overhang and bed-contact areas for a given "up" direction.
+
+    The overhang angle is measured from vertical: 0 for a vertical wall, 90 for a flat ceiling.
+    Faces resting on the bed (at `floor` along `up`) are bed contact, not overhang.
+    """
+    faces: dict[int, dict] = {}
+    overhang_area = 0.0
+    bed_area = 0.0
+    for s in samples:
+        d = sum(a * b for a, b in zip(s["normal"], up))
+        if d >= 0:
+            continue
+        height = sum(a * b for a, b in zip(s["point"], up)) - floor
+        if d < -0.95 and height < 0.5:
+            bed_area += s["area"]
+            continue
+        angle = math.degrees(math.asin(min(-d, 1.0)))
+        if angle > max_angle_deg + 1e-6:
+            overhang_area += s["area"]
+            f = faces.setdefault(s["face"], {"index": s["face"], "area": 0.0, "angle_deg": 0.0})
+            f["area"] += s["area"]
+            f["angle_deg"] = max(f["angle_deg"], angle)
+    overhang_faces = [
+        {"index": f["index"], "area": round(f["area"], 2), "angle_deg": round(f["angle_deg"], 1)}
+        for f in faces.values()
+    ]
+    return {"overhang_faces": overhang_faces, "overhang_area": overhang_area, "bed_area": bed_area}
+
+
+def _compute_overhangs(shape, max_angle_deg: float = 45.0) -> dict:
+    """Compute overhang statistics for a shape as currently oriented (Z up)."""
+    samples = _face_samples(shape)
+    total_area = sum(s["area"] for s in samples)
+    stats = _overhang_stats(samples, (0, 0, 1), shape.bounding_box().min.Z, max_angle_deg)
     return {
-        "total_faces": len(all_faces),
+        "total_faces": len({s["face"] for s in samples}),
         "total_area": round(total_area, 2),
-        "overhang_faces": overhang_faces,
-        "overhang_face_count": len(overhang_faces),
-        "overhang_area": round(overhang_area, 2),
-        "overhang_pct": round(overhang_area / total_area * 100, 1) if total_area > 0 else 0,
+        "overhang_faces": stats["overhang_faces"],
+        "overhang_face_count": len(stats["overhang_faces"]),
+        "overhang_area": round(stats["overhang_area"], 2),
+        "overhang_pct": round(stats["overhang_area"] / total_area * 100, 1) if total_area > 0 else 0,
     }
+
+
+def _min_wall_thickness(shape, max_rays: int = 600) -> dict:
+    """Estimate wall thickness by casting a ray inward from each face sample to the opposite wall."""
+    from build123d import Axis
+
+    by_face: dict[int, list] = {}
+    for s in _face_samples(shape):
+        by_face.setdefault(s["face"], []).append(s)
+    # Every face gets at least one ray; curved faces get several, spread across the face.
+    per_face = max(1, min(9, max_rays // max(len(by_face), 1)))
+    chosen = []
+    for face_samples in list(by_face.values())[:max_rays]:
+        step = max(1, len(face_samples) // per_face)
+        chosen += face_samples[step // 2::step][:per_face]
+
+    thinnest = None
+    thin_point = None
+    rays = 0
+    for s in chosen:
+        n, p = s["normal"], s["point"]
+        origin = tuple(pc - nc * 1e-4 for pc, nc in zip(p, n))
+        try:
+            hits = shape.find_intersection_points(Axis(origin, tuple(-c for c in n)))
+        except Exception:
+            continue
+        rays += 1
+        dists = [math.dist(origin, (h.X, h.Y, h.Z)) for h, _ in hits]
+        dists = [d for d in dists if d > 1e-3]
+        if dists and (thinnest is None or min(dists) < thinnest):
+            thinnest = min(dists)
+            thin_point = [round(c, 2) for c in p]
+    return {"min_wall_mm": None if thinnest is None else round(thinnest, 3),
+            "at": thin_point, "rays": rays, "sampled_all_faces": len(by_face) <= max_rays}
 
 
 @mcp.tool()
@@ -139,14 +285,10 @@ def create_model(name: str, code: str) -> str:
         result = _run_build123d_code(code)
         _models[name] = result
 
-        model_dir = os.path.join(OUTPUT_DIR, name)
-        os.makedirs(model_dir, exist_ok=True)
-
-        from build123d import export_stl, export_step
-        stl_path = os.path.join(model_dir, f"{name}.stl")
-        step_path = os.path.join(model_dir, f"{name}.step")
-        export_stl(result["shape"], stl_path)
-        export_step(result["shape"], step_path)
+        stl_path = _model_path(name, "stl")
+        step_path = _model_path(name, "step")
+        _export_shape(result["shape"], stl_path)
+        _export_shape(result["shape"], step_path)
 
         return json.dumps({
             "success": True,
@@ -175,28 +317,13 @@ def export_model(name: str, format: str = "stl") -> str:
     if name not in _models:
         return json.dumps({"success": False, "error": f"Model '{name}' not found. Available: {list(_models.keys())}"})
 
-    model = _models[name]
-    model_dir = os.path.join(OUTPUT_DIR, name)
-    os.makedirs(model_dir, exist_ok=True)
-
     fmt = format.lower().strip(".")
-    out_path = os.path.join(model_dir, f"{name}.{fmt}")
+    if fmt not in ("stl", "step", "3mf"):
+        return json.dumps({"success": False, "error": f"Unsupported format: {fmt}"})
 
     try:
-        if fmt == "stl":
-            from build123d import export_stl
-            export_stl(model["shape"], out_path)
-        elif fmt == "step":
-            from build123d import export_step
-            export_step(model["shape"], out_path)
-        elif fmt == "3mf":
-            from build123d import Mesher
-            with Mesher() as mesher:
-                mesher.add_shape(model["shape"])
-                mesher.write(out_path)
-        else:
-            return json.dumps({"success": False, "error": f"Unsupported format: {fmt}"})
-
+        out_path = _model_path(name, fmt)
+        _export_shape(_models[name]["shape"], out_path)
         return json.dumps({"success": True, "path": out_path})
 
     except Exception as e:
@@ -242,7 +369,10 @@ def measure_model(name: str) -> str:
 
 @mcp.tool()
 def analyze_printability(name: str, min_wall_mm: float = 0.8) -> str:
-    """Check if a model is suitable for FDM 3D printing (e.g. Bambu Lab X1C).
+    """Check if a model is suitable for FDM 3D printing on the active printer profile.
+
+    Checks solid validity, fit in the build volume (see set_printer), and measured
+    minimum wall thickness (ray-cast estimate from each face to the opposite wall).
 
     Args:
         name: Name of a previously created model
@@ -276,8 +406,16 @@ def analyze_printability(name: str, min_wall_mm: float = 0.8) -> str:
     checks["dimensions_mm"] = dims
     if any(d < 1.0 for d in dims):
         issues.append(f"Very small dimension ({min(dims):.1f}mm)")
-    if any(d > 300 for d in dims):
-        issues.append(f"Exceeds 300mm ({max(dims):.1f}mm) — may not fit bed")
+
+    vol_xyz = _printer["build_volume"]
+    printer_label = f"{_printer['label']} ({vol_xyz[0]}x{vol_xyz[1]}x{vol_xyz[2]}mm)"
+    fits_as_is = all(d <= v for d, v in zip(dims, vol_xyz))
+    fits_rotated = all(d <= v for d, v in zip(sorted(dims), sorted(vol_xyz)))
+    checks["fits_build_volume"] = fits_as_is
+    if not fits_rotated:
+        issues.append(f"Does not fit {printer_label} in any axis-aligned orientation — split the model")
+    elif not fits_as_is:
+        issues.append(f"Does not fit {printer_label} as oriented, but fits if rotated")
 
     try:
         faces = shape.faces()
@@ -288,22 +426,72 @@ def analyze_printability(name: str, min_wall_mm: float = 0.8) -> str:
         pass
 
     try:
-        area = shape.area
-        vol = shape.volume
-        if vol > 0:
-            ratio = area / vol
-            checks["area_volume_ratio"] = round(ratio, 4)
-            if ratio > 7.5:
-                issues.append(f"High area/volume ratio ({ratio:.2f}) — possible thin walls < {min_wall_mm}mm")
-    except Exception:
-        pass
+        wall = _min_wall_thickness(shape)
+        checks["min_wall_mm"] = wall["min_wall_mm"]
+        checks["min_wall_at"] = wall["at"]
+        checks["wall_check_complete"] = wall["sampled_all_faces"]
+        if wall["min_wall_mm"] is not None and wall["min_wall_mm"] < min_wall_mm:
+            issues.append(f"Thin wall: {wall['min_wall_mm']}mm near {wall['at']} (minimum {min_wall_mm}mm)")
+    except Exception as e:
+        checks["min_wall_mm"] = None
+        checks["wall_check_error"] = str(e)
 
     return json.dumps({
         "verdict": "PRINTABLE" if not issues else "REVIEW NEEDED",
         "issues": issues,
         "checks": checks,
-        "printer": "Bambu Lab X1C (256x256x256mm)",
+        "printer": printer_label,
     }, indent=2)
+
+
+@mcp.tool()
+def set_printer(profile: str = "", build_volume: str = "") -> str:
+    """Show or change the printer profile used by analyze_printability.
+
+    Call with no arguments to see the active profile and the available presets.
+    The default comes from the THREEDP_PRINTER environment variable (bambu_x1c if unset).
+
+    Args:
+        profile: Preset name, e.g. "bambu_x1c", "bambu_a1_mini", "prusa_mk4", "ender3"
+        build_volume: JSON [x, y, z] in mm for a custom printer; overrides the preset's volume
+    """
+    global _printer
+    try:
+        if profile:
+            key = profile.lower()
+            if key not in _PRINTER_PROFILES:
+                return json.dumps({"success": False, "error": f"Unknown profile: {profile}. Available: {list(_PRINTER_PROFILES.keys())}"})
+            _printer = dict(_PRINTER_PROFILES[key])
+        if build_volume:
+            vol = json.loads(build_volume) if isinstance(build_volume, str) else build_volume
+            if len(vol) != 3 or any(v <= 0 for v in vol):
+                return json.dumps({"success": False, "error": "build_volume must be three positive numbers [x, y, z]"})
+            _printer = {"label": _printer["label"] if profile else "Custom printer", "build_volume": list(vol)}
+        return json.dumps({"success": True, "active": _printer, "available_profiles": _PRINTER_PROFILES}, indent=2)
+    except Exception as e:
+        return json.dumps({"success": False, "error": str(e), "traceback": traceback.format_exc()}, indent=2)
+
+
+@mcp.tool()
+def delete_model(name: str, delete_files: bool = False) -> str:
+    """Remove a model from the session to free memory.
+
+    Args:
+        name: Name of the model to remove
+        delete_files: Also delete the model's exported files under outputs/<name>/ (default false)
+    """
+    if name not in _models:
+        return _not_found(name)
+
+    del _models[name]
+    files_deleted = False
+    if delete_files:
+        import shutil
+        model_dir = os.path.join(OUTPUT_DIR, name)
+        if os.path.isdir(model_dir) and os.path.dirname(os.path.abspath(model_dir)) == os.path.abspath(OUTPUT_DIR):
+            shutil.rmtree(model_dir)
+            files_deleted = True
+    return json.dumps({"success": True, "deleted": name, "files_deleted": files_deleted, "remaining": list(_models.keys())})
 
 
 @mcp.tool()
@@ -346,20 +534,24 @@ def transform_model(name: str, source_name: str, operations: str) -> str:
         return json.dumps({"success": False, "error": f"Model '{source_name}' not found. Available: {list(_models.keys())}"})
 
     try:
-        from build123d import Mirror, Plane as B3dPlane, Pos, Rot
+        from build123d import Plane as B3dPlane, Pos, Rot, mirror
 
         shape = _models[source_name]["shape"]
         ops = json.loads(operations)
         if isinstance(ops, dict):
             ops = [ops]
 
+        supported = {"scale", "rotate", "mirror", "translate"}
         for op in ops:
+            unknown = set(op) - supported
+            if unknown or not op:
+                return json.dumps({"success": False, "error": (
+                    f"Unsupported operation keys: {sorted(unknown)}. Each operation is a dict keyed by "
+                    'the operation name, e.g. {"scale": 2.0} or {"rotate": [0, 0, 45]}. '
+                    f"Supported: {sorted(supported)}")})
             if "scale" in op:
                 s = op["scale"]
-                if isinstance(s, (int, float)):
-                    shape = shape.scale(s)
-                else:
-                    shape = shape.scale(s[0], s[1], s[2])
+                shape = shape.scale(s if isinstance(s, (int, float)) else tuple(s))
             if "rotate" in op:
                 rx, ry, rz = op["rotate"]
                 shape = Rot(rx, ry, rz) * shape
@@ -368,7 +560,7 @@ def transform_model(name: str, source_name: str, operations: str) -> str:
                 mirror_plane = plane_map.get(op["mirror"].upper())
                 if mirror_plane is None:
                     return json.dumps({"success": False, "error": f"Unknown mirror plane: {op['mirror']}. Use XY, XZ, or YZ."})
-                shape = Mirror(about=mirror_plane) * shape
+                shape = mirror(shape, about=mirror_plane)
             if "translate" in op:
                 tx, ty, tz = op["translate"]
                 shape = Pos(tx, ty, tz) * shape
@@ -390,22 +582,14 @@ def transform_model(name: str, source_name: str, operations: str) -> str:
 
 @mcp.tool()
 def import_model(name: str, file_path: str) -> str:
-    """Import an STL or STEP file from disk into the server as a loaded model.
+    """Import an STL, 3MF, STEP, or BREP file from disk into the server as a loaded model.
 
     Args:
         name: Name for the imported model
-        file_path: Absolute path to the STL or STEP file
+        file_path: Absolute path to the .stl, .3mf, .step, .stp, or .brep file
     """
     try:
-        ext = os.path.splitext(file_path)[1].lower()
-        if ext == ".stl":
-            from build123d import import_stl
-            shape = import_stl(file_path)
-        elif ext in (".step", ".stp"):
-            from build123d import import_step
-            shape = import_step(file_path)
-        else:
-            return json.dumps({"success": False, "error": f"Unsupported file type: {ext}. Use .stl, .step, or .stp."})
+        shape = _import_shape(file_path)
 
         entry = _shape_to_model_entry(shape, code=f"imported from {file_path}")
         _models[name] = entry
@@ -423,14 +607,18 @@ def import_model(name: str, file_path: str) -> str:
 
 
 @mcp.tool()
-def estimate_print(name: str, infill_percent: float = 15.0, layer_height: float = 0.2, material: str = "PLA") -> str:
-    """Estimate filament usage, weight, and cost for printing a model.
+def estimate_print(name: str, infill_percent: float = 15.0, layer_height: float = 0.2, material: str = "PLA",
+                   cost_per_kg: float = 20.0) -> str:
+    """Estimate filament usage, weight, cost, and print time for a model.
+
+    A rough estimate (0.4mm nozzle, 2 perimeters, no supports); slice the model for exact figures.
 
     Args:
         name: Name of a previously created model
         infill_percent: Infill percentage (default 15)
         layer_height: Layer height in mm (default 0.2)
-        material: Filament material - PLA, PETG, ABS, TPU, or ASA (default PLA)
+        material: Filament material - PLA, PETG, ABS, ASA, TPU, or Nylon (default PLA)
+        cost_per_kg: Filament price in USD per kg (default 20)
     """
     if name not in _models:
         return json.dumps({"success": False, "error": f"Model '{name}' not found. Available: {list(_models.keys())}"})
@@ -443,14 +631,14 @@ def estimate_print(name: str, infill_percent: float = 15.0, layer_height: float 
 
         density = _MATERIAL_PROPERTIES[mat]["density"]  # g/cm^3
         filament_diameter = 1.75  # mm
-        cost_per_kg = 20.0  # USD
 
         total_volume_mm3 = shape.volume  # mm^3
         surface_area_mm2 = shape.area  # mm^2
 
-        wall_thickness = 0.8  # mm per perimeter
+        line_width = 0.42  # mm, 0.4mm nozzle
         num_perimeters = 2
-        shell_volume_mm3 = surface_area_mm2 * wall_thickness * num_perimeters
+        # The shell can never use more material than the solid part itself.
+        shell_volume_mm3 = min(surface_area_mm2 * line_width * num_perimeters, total_volume_mm3)
 
         interior_volume_mm3 = max(0, total_volume_mm3 - shell_volume_mm3)
         infill_volume_mm3 = interior_volume_mm3 * (infill_percent / 100.0)
@@ -466,10 +654,11 @@ def estimate_print(name: str, infill_percent: float = 15.0, layer_height: float 
 
         cost = (weight_g / 1000.0) * cost_per_kg
 
-        # Rough time estimate: based on volume and layer height
+        # Rough time estimate: average volumetric flow (well below the hotend's peak, since
+        # travel, acceleration and small features slow real prints) plus per-layer overhead.
         layers = _models[name]["bbox"]["size"][2] / layer_height
-        # Very rough: ~2 seconds per layer + volume-based component
-        est_minutes = (layers * 2.0 + used_volume_mm3 / 500.0) / 60.0
+        avg_flow_mm3_s = 8.0 * (layer_height / 0.2)
+        est_minutes = (used_volume_mm3 / avg_flow_mm3_s + layers * 3.0) / 60.0
 
         return json.dumps({
             "success": True,
@@ -546,17 +735,23 @@ def shell_model(name: str, source_name: str, thickness: float = 2.0, open_faces:
         source_name: Name of the source model to hollow
         thickness: Wall thickness in mm (default 2.0)
         open_faces: JSON list of face directions to leave open, e.g. '["top"]' or '["bottom"]'.
-            Supported: "top", "bottom". Default is no open faces.
+            Supported: "top", "bottom", "front", "back", "left", "right". Default is no open faces.
     """
     if source_name not in _models:
         return json.dumps({"success": False, "error": f"Model '{source_name}' not found. Available: {list(_models.keys())}"})
 
     try:
+        from build123d import offset
+
         shape = _models[source_name]["shape"]
         faces_to_open = json.loads(open_faces) if isinstance(open_faces, str) else open_faces
 
         openings = [_select_face(shape, fd) for fd in faces_to_open]
-        result = shape.shell(openings=openings, thickness=-thickness)
+        if openings:
+            result = offset(shape, amount=-thickness, openings=openings)
+        else:
+            # Without openings, offset() returns the shrunken solid itself; cut it out as a sealed cavity.
+            result = shape - offset(shape, amount=-thickness)
 
         entry = _shape_to_model_entry(result, code=f"shell of {source_name}, thickness={thickness}")
         _models[name] = entry
@@ -589,8 +784,11 @@ def split_model(name: str, source_name: str, plane: str = "XY", keep: str = "bot
     if source_name not in _models:
         return json.dumps({"success": False, "error": f"Model '{source_name}' not found. Available: {list(_models.keys())}"})
 
+    if keep not in ("above", "below", "both"):
+        return json.dumps({"success": False, "error": f"Unknown keep: {keep}. Use above, below, or both."})
+
     try:
-        from build123d import Axis, Box, Plane as B3dPlane, Pos
+        from build123d import Box, Pos
 
         shape = _models[source_name]["shape"]
         bb = shape.bounding_box()
@@ -664,7 +862,7 @@ def section_view(name: str, source_name: str, plane: str = "XY", offset: float =
         return json.dumps({"success": False, "error": f"Model '{source_name}' not found. Available: {list(_models.keys())}"})
 
     try:
-        from build123d import Plane as B3dPlane, Vector, ExportSVG
+        from build123d import Plane as B3dPlane, ExportSVG, section
 
         shape = _models[source_name]["shape"]
 
@@ -682,20 +880,19 @@ def section_view(name: str, source_name: str, plane: str = "XY", offset: float =
             section_plane = section_plane.offset(offset)
 
         # Create cross-section
-        section = shape.section(section_plane)
+        cut = section(shape, section_by=section_plane)
+        if not cut.faces():
+            return json.dumps({"success": False, "error": f"The {plane} plane at offset {offset} does not intersect '{source_name}'."})
 
         # Store the section as a model entry
-        entry = _shape_to_model_entry(section, code=f"section of {source_name} at {plane} offset={offset}")
+        entry = _shape_to_model_entry(cut, code=f"section of {source_name} at {plane} offset={offset}")
         _models[name] = entry
 
-        # Export SVG
-        model_dir = os.path.join(OUTPUT_DIR, name)
-        os.makedirs(model_dir, exist_ok=True)
-        svg_path = os.path.join(model_dir, f"{name}.svg")
-
+        # Export SVG (the exporter draws in XY, so lay the section flat first)
+        svg_path = _model_path(name, "svg")
         exporter = ExportSVG(scale=2.0)
-        exporter.add_layer("section")
-        exporter.add_shape(section, layer="section")
+        exporter.add_layer("section", fill_color=(0.78, 0.78, 0.78))
+        exporter.add_shape(section_plane.to_local_coords(cut), layer="section")
         exporter.write(svg_path)
 
         return json.dumps({
@@ -705,6 +902,7 @@ def section_view(name: str, source_name: str, plane: str = "XY", offset: float =
             "plane": plane,
             "offset": offset,
             "svg_path": svg_path,
+            "area_mm2": round(cut.area, 3),
             "bbox": entry["bbox"],
         }, indent=2)
 
@@ -716,56 +914,303 @@ def section_view(name: str, source_name: str, plane: str = "XY", offset: float =
 def export_drawing(name: str, views: str = '["front", "top", "right"]', page_size: str = "A4") -> str:
     """Generate a 2D technical drawing as SVG with multiple view projections.
 
+    Views are laid out left to right with hidden edges dashed, scaled down if
+    needed to fit the page width.
+
     Args:
         name: Name of a previously created model
-        views: JSON list of view directions, e.g. '["front", "top", "right", "iso"]'
-        page_size: Page size - "A4" or "A3" (default "A4")
+        views: JSON list of view directions, e.g. '["front", "top", "right", "iso"]'.
+            Supported: front, back, left, right, top, bottom, iso, iso_back
+        page_size: Page size - "A4" or "A3" landscape (default "A4")
     """
     if name not in _models:
         return json.dumps({"success": False, "error": f"Model '{name}' not found. Available: {list(_models.keys())}"})
 
     try:
-        from build123d import ExportSVG, Vector
+        from build123d import Compound, ExportSVG, LineType, Pos
 
         shape = _models[name]["shape"]
         view_list = json.loads(views) if isinstance(views, str) else views
 
-        model_dir = os.path.join(OUTPUT_DIR, name)
-        os.makedirs(model_dir, exist_ok=True)
-        svg_path = os.path.join(model_dir, f"{name}_drawing.svg")
+        pages = {"A4": (297.0, 210.0), "A3": (420.0, 297.0)}
+        page = pages.get(page_size.upper())
+        if page is None:
+            return json.dumps({"success": False, "error": f"Unknown page size: {page_size}. Use A4 or A3."})
 
-        # Map view names to direction vectors (camera looks FROM this direction)
-        view_directions = {
-            "front": Vector(0, -1, 0),
-            "back": Vector(0, 1, 0),
-            "right": Vector(1, 0, 0),
-            "left": Vector(-1, 0, 0),
-            "top": Vector(0, 0, 1),
-            "bottom": Vector(0, 0, -1),
-            "iso": Vector(1, -1, 1),
-        }
+        bb = shape.bounding_box()
+        center = ((bb.min.X + bb.max.X) / 2, (bb.min.Y + bb.max.Y) / 2, (bb.min.Z + bb.max.Z) / 2)
+        distance = max(bb.max.X - bb.min.X, bb.max.Y - bb.min.Y, bb.max.Z - bb.min.Z) * 10 + 100
+        gap = 15.0
 
-        exporter = ExportSVG(scale=1.0)
+        visible_all, hidden_all = [], []
+        cursor_x = 0.0
+        for view_name in view_list:
+            spec = _VIEWS.get(view_name.lower())
+            if spec is None:
+                return json.dumps({"success": False, "error": f"Unknown view: {view_name}. Supported: {list(_VIEWS.keys())}"})
+            direction, up = spec
+            origin = tuple(c + d * distance for c, d in zip(center, direction))
+            visible, hidden = shape.project_to_viewport(origin, viewport_up=up, look_at=center)
+            vbb = Compound(children=list(visible) + list(hidden)).bounding_box()
+            shift = Pos(cursor_x - vbb.min.X, -(vbb.min.Y + vbb.max.Y) / 2, 0)
+            visible_all += [shift * e for e in visible]
+            hidden_all += [shift * e for e in hidden]
+            cursor_x += (vbb.max.X - vbb.min.X) + gap
 
-        for i, view_name in enumerate(view_list):
-            vn = view_name.lower()
-            direction = view_directions.get(vn)
-            if direction is None:
-                return json.dumps({"success": False, "error": f"Unknown view: {view_name}. Supported: {list(view_directions.keys())}"})
+        total_width = max(cursor_x - gap, 1e-6)
+        margin = 10.0
+        scale = min(1.0, (page[0] - 2 * margin) / total_width)
 
-            layer_name = f"view_{vn}"
-            exporter.add_layer(layer_name)
-            exporter.add_shape(shape, layer=layer_name, line_type=ExportSVG.LineType.VISIBLE,
-                               view_port_origin=direction)
-
+        svg_path = _model_path(name, "svg", suffix="_drawing")
+        exporter = ExportSVG(scale=scale, margin=margin)
+        exporter.add_layer("visible", line_weight=0.35)
+        exporter.add_layer("hidden", line_weight=0.18, line_type=LineType.ISO_DASH, line_color=(0.47, 0.47, 0.47))
+        exporter.add_shape(visible_all, layer="visible")
+        if hidden_all:
+            exporter.add_shape(hidden_all, layer="hidden")
         exporter.write(svg_path)
 
         return json.dumps({
             "success": True,
             "name": name,
             "views": view_list,
+            "page_size": page_size.upper(),
+            "scale": round(scale, 4),
             "svg_path": svg_path,
         }, indent=2)
+
+    except Exception as e:
+        return json.dumps({"success": False, "error": str(e), "traceback": traceback.format_exc()}, indent=2)
+
+
+def _select_edges(shape, selector: str):
+    """Select edges by name: all, top, bottom, vertical, horizontal."""
+    from build123d import Axis
+
+    edges = shape.edges()
+    sel = selector.lower()
+    if sel == "all":
+        return edges
+    if sel == "top":
+        return edges.group_by(Axis.Z)[-1]
+    if sel == "bottom":
+        return edges.group_by(Axis.Z)[0]
+    if sel == "vertical":
+        return edges.filter_by(Axis.Z)
+    if sel == "horizontal":
+        vertical = edges.filter_by(Axis.Z)
+        return [e for e in edges if e not in vertical]
+    raise ValueError(f"Unknown edge selector: {selector}. Use all, top, bottom, vertical, or horizontal.")
+
+
+def _round_edges(kind: str, name: str, source_name: str, size: float, edges: str) -> str:
+    if source_name not in _models:
+        return _not_found(source_name)
+    try:
+        from build123d import chamfer, fillet
+
+        shape = _models[source_name]["shape"]
+        selected = _select_edges(shape, edges)
+        if not selected:
+            return json.dumps({"success": False, "error": f"No edges match '{edges}'."})
+        try:
+            result = fillet(selected, size) if kind == "fillet" else chamfer(selected, size)
+        except Exception as e:
+            return json.dumps({"success": False, "error": (
+                f"{kind} of {size}mm failed on {len(selected)} edges ({e}). The size is probably too large "
+                "for the smallest adjoining face — try a smaller value or a narrower edge selection.")})
+
+        entry = _shape_to_model_entry(result, code=f"{kind} {size}mm on {edges} edges of {source_name}")
+        _models[name] = entry
+        return json.dumps({
+            "success": True,
+            "name": name,
+            "source": source_name,
+            "operation": kind,
+            "size_mm": size,
+            "edges": edges,
+            "edge_count": len(selected),
+            "bbox": entry["bbox"],
+            "volume": entry["volume"],
+        }, indent=2)
+    except Exception as e:
+        return json.dumps({"success": False, "error": str(e), "traceback": traceback.format_exc()}, indent=2)
+
+
+@mcp.tool()
+def fillet_model(name: str, source_name: str, radius: float = 1.0, edges: str = "all") -> str:
+    """Round the edges of a model.
+
+    Args:
+        name: Name for the resulting model
+        source_name: Name of the source model
+        radius: Fillet radius in mm (default 1.0)
+        edges: Which edges - "all", "top", "bottom", "vertical", or "horizontal" (default "all")
+    """
+    return _round_edges("fillet", name, source_name, radius, edges)
+
+
+@mcp.tool()
+def chamfer_model(name: str, source_name: str, distance: float = 1.0, edges: str = "all") -> str:
+    """Bevel the edges of a model. A bottom chamfer also counters elephant's foot on the first layer.
+
+    Args:
+        name: Name for the resulting model
+        source_name: Name of the source model
+        distance: Chamfer distance in mm (default 1.0)
+        edges: Which edges - "all", "top", "bottom", "vertical", or "horizontal" (default "all")
+    """
+    return _round_edges("chamfer", name, source_name, distance, edges)
+
+
+# view name -> (direction from the model to the camera, camera up)
+_VIEWS = {
+    "front":    ((0, -1, 0), (0, 0, 1)),
+    "back":     ((0, 1, 0), (0, 0, 1)),
+    "right":    ((1, 0, 0), (0, 0, 1)),
+    "left":     ((-1, 0, 0), (0, 0, 1)),
+    "top":      ((0, 0, 1), (0, 1, 0)),
+    "bottom":   ((0, 0, -1), (0, 1, 0)),
+    "iso":      ((1, -1, 1), (0, 0, 1)),
+    "iso_back": ((-1, 1, 1), (0, 0, 1)),
+}
+
+
+def _write_png(path: str, rgb) -> None:
+    """Write an H x W x 3 uint8 array as a PNG using only the standard library."""
+    import struct
+    import zlib
+
+    h, w, _ = rgb.shape
+    raw = b"".join(b"\x00" + rgb[y].tobytes() for y in range(h))
+
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    with open(path, "wb") as f:
+        f.write(b"\x89PNG\r\n\x1a\n"
+                + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+                + chunk(b"IDAT", zlib.compress(raw, 6))
+                + chunk(b"IEND", b""))
+
+
+def _render_view(verts, tris, normals, forward, up, px: int):
+    """Orthographic z-buffer render of a triangle mesh; returns a px x px x 3 uint8 image.
+
+    Faces are flat-shaded, and creases and silhouettes are outlined so that surfaces
+    facing the same way (e.g. raised text on a plate) stay distinguishable.
+    """
+    import numpy as np
+
+    ss = 2  # supersampling factor for anti-aliasing
+    size = px * ss
+    f = np.array(forward, dtype=float)
+    f /= np.linalg.norm(f)
+    r = np.cross(np.array(up, dtype=float), f)
+    r /= np.linalg.norm(r)
+    u = np.cross(f, r)
+
+    x, y, z = verts @ r, verts @ u, verts @ f
+    span = max(x.max() - x.min(), y.max() - y.min(), 1e-9)
+    scale = size * 0.9 / span
+    sx = ((x - (x.min() + x.max()) / 2) * scale + size / 2).tolist()
+    sy = (size / 2 - (y - (y.min() + y.max()) / 2) * scale).tolist()
+    zl = z.tolist()
+
+    light = f + 0.6 * u - 0.5 * r
+    light /= np.linalg.norm(light)
+    lum = (0.38 + 0.62 * np.clip(normals @ light, 0, 1)).tolist()
+
+    depth = np.full((size, size), -np.inf)
+    shade = np.zeros((size, size))
+    for i in np.nonzero(normals @ f > 1e-6)[0].tolist():
+        a, b, c = tris[i]
+        x0, y0, x1, y1, x2, y2 = sx[a], sy[a], sx[b], sy[b], sx[c], sy[c]
+        den = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2)
+        if abs(den) < 1e-12:
+            continue
+        min_x, max_x = max(int(min(x0, x1, x2)), 0), min(int(max(x0, x1, x2)) + 1, size - 1)
+        min_y, max_y = max(int(min(y0, y1, y2)), 0), min(int(max(y0, y1, y2)) + 1, size - 1)
+        if min_x > max_x or min_y > max_y:
+            continue
+        gx = np.arange(min_x, max_x + 1) + 0.5
+        gy = (np.arange(min_y, max_y + 1) + 0.5)[:, None]
+        w0 = ((y1 - y2) * (gx - x2) + (x2 - x1) * (gy - y2)) / den
+        w1 = ((y2 - y0) * (gx - x2) + (x0 - x2) * (gy - y2)) / den
+        w2 = 1 - w0 - w1
+        zz = w0 * zl[a] + w1 * zl[b] + w2 * zl[c]
+        d = depth[min_y:max_y + 1, min_x:max_x + 1]
+        hit = (w0 >= -1e-9) & (w1 >= -1e-9) & (w2 >= -1e-9) & (zz > d)
+        d[hit] = zz[hit]
+        shade[min_y:max_y + 1, min_x:max_x + 1][hit] = lum[i]
+
+    covered = np.isfinite(depth)
+    dz = np.where(covered, depth, z.min() - span)
+    # The second difference of depth is zero across any flat surface, so it picks out
+    # creases and depth jumps without darkening sloped faces.
+    edge = np.zeros((size, size), dtype=bool)
+    threshold = 0.35 / scale
+    edge[:, 1:-1] |= np.abs(dz[:, :-2] + dz[:, 2:] - 2 * dz[:, 1:-1]) > threshold
+    edge[1:-1, :] |= np.abs(dz[:-2, :] + dz[2:, :] - 2 * dz[1:-1, :]) > threshold
+
+    base = np.array([0.40, 0.60, 0.88])
+    img = np.ones((size, size, 3))
+    img[covered] = shade[covered][:, None] * base
+    img[edge] = 0.12
+    img = img.reshape(px, ss, px, ss, 3).mean(axis=(1, 3))
+    return (np.clip(img, 0, 1) * 255).astype(np.uint8)
+
+
+@mcp.tool()
+def render_preview(name: str, views: str = '["iso"]', size_px: int = 600):
+    """Render a shaded PNG preview of a model so its shape can be checked visually.
+
+    Returns the image together with the path it was saved to. Views are placed
+    side by side, left to right, in the order given.
+
+    Args:
+        name: Name of a previously created model
+        views: JSON list of views, e.g. '["iso", "front", "top"]'.
+            Supported: iso (from front-right-top), iso_back (from back-left-top),
+            front, back, left, right, top, bottom
+        size_px: Width and height of each view in pixels, 100-2000 (default 600)
+    """
+    if name not in _models:
+        return _not_found(name)
+
+    try:
+        import numpy as np
+        from mcp.server.mcpserver import Image
+
+        view_list = json.loads(views) if isinstance(views, str) else views
+        unknown = [v for v in view_list if v.lower() not in _VIEWS]
+        if unknown or not view_list:
+            return json.dumps({"success": False, "error": f"Unknown views: {unknown}. Supported: {list(_VIEWS.keys())}"})
+        size_px = max(100, min(int(size_px), 2000))
+
+        shape = _models[name]["shape"]
+        bb = _models[name]["bbox"]
+        tolerance = max(max(bb["size"]), 1e-6) * 0.002
+        verts, tris = shape.tessellate(tolerance)
+        while len(tris) > 80_000:
+            tolerance *= 3
+            verts, tris = shape.tessellate(tolerance)
+        if not tris:
+            return json.dumps({"success": False, "error": "Model has no surfaces to render."})
+
+        v = np.array([(p.X, p.Y, p.Z) for p in verts])
+        t = np.array(tris)
+        normals = np.cross(v[t[:, 1]] - v[t[:, 0]], v[t[:, 2]] - v[t[:, 0]])
+        lengths = np.linalg.norm(normals, axis=1)
+        normals = normals / np.where(lengths == 0, 1, lengths)[:, None]
+
+        panels = [_render_view(v, tris, normals, *_VIEWS[view.lower()], size_px) for view in view_list]
+        png_path = _model_path(name, "png", suffix="_preview")
+        _write_png(png_path, np.concatenate(panels, axis=1))
+
+        info = json.dumps({"success": True, "name": name, "views": view_list, "png_path": png_path,
+                           "size_mm": bb["size"], "triangles": len(tris)}, indent=2)
+        return [info, Image(path=png_path)]
 
     except Exception as e:
         return json.dumps({"success": False, "error": str(e), "traceback": traceback.format_exc()}, indent=2)
@@ -804,8 +1249,9 @@ def analyze_overhangs(name: str, max_angle: float = 45.0) -> str:
 def suggest_orientation(name: str) -> str:
     """Suggest optimal print orientation to minimize supports and maximize bed adhesion.
 
-    Tests 24 orientations (90-degree increments around X and Y, plus 45-degree diagonals)
-    and scores each by overhang area, bed contact, and height.
+    Tests the 6 axis-aligned orientations (each side of the bounding box on the bed)
+    and scores each by overhang area, bed contact, and height. Apply the winning
+    rotation with transform_model: {"rotate": <rotation>}.
 
     Args:
         name: Name of a previously created model
@@ -814,59 +1260,46 @@ def suggest_orientation(name: str) -> str:
         return json.dumps({"success": False, "error": f"Model '{name}' not found. Available: {list(_models.keys())}"})
 
     try:
-        from build123d import Rot
-
         shape = _models[name]["shape"]
+        bb = shape.bounding_box()
+        lo = (bb.min.X, bb.min.Y, bb.min.Z)
+        hi = (bb.max.X, bb.max.Y, bb.max.Z)
+        samples = _face_samples(shape)
+
+        # (model direction that ends up pointing up, rotation that puts it there)
+        orientations = [
+            ((0, 0, 1), [0, 0, 0]),
+            ((0, 0, -1), [180, 0, 0]),
+            ((0, 1, 0), [90, 0, 0]),
+            ((0, -1, 0), [270, 0, 0]),
+            ((1, 0, 0), [0, 270, 0]),
+            ((-1, 0, 0), [0, 90, 0]),
+        ]
+
         candidates = []
+        for up, rotation in orientations:
+            axis = max(range(3), key=lambda i: abs(up[i]))
+            floor = lo[axis] if up[axis] > 0 else -hi[axis]
+            height = hi[axis] - lo[axis]
+            stats = _overhang_stats(samples, up, floor, 45.0)
 
-        angles = [0, 45, 90, 135, 180, 225, 270, 315]
-        for rx in [0, 90, 180, 270]:
-            for ry in [0, 90, 180, 270]:
-                rotated = Rot(rx, ry, 0) * shape
-                bb = rotated.bounding_box()
-                height = bb.max.Z - bb.min.Z
-
-                ovh = _compute_overhangs(rotated, 45.0)
-                overhang_area = ovh["overhang_area"]
-
-                # Bed contact: faces near the bottom Z
-                bed_area = 0.0
-                min_z = bb.min.Z
-                for face in rotated.faces():
-                    try:
-                        n = face.normal_at()
-                        if n.Z < -0.95 and abs(face.center().Z - min_z) < 0.5:
-                            bed_area += face.area
-                    except Exception:
-                        continue
-
-                # Score: lower is better (minimize overhangs and height, maximize bed contact)
-                score = overhang_area - bed_area * 2 + height * 0.5
-                candidates.append({
-                    "rotation": [rx, ry, 0],
-                    "overhang_area": round(overhang_area, 1),
-                    "bed_contact_area": round(bed_area, 1),
-                    "height_mm": round(height, 1),
-                    "score": round(score, 1),
-                })
+            # Score: lower is better (minimize overhangs and height, maximize bed contact)
+            score = stats["overhang_area"] - stats["bed_area"] * 2 + height * 0.5
+            candidates.append({
+                "rotation": rotation,
+                "overhang_area": round(stats["overhang_area"], 1),
+                "bed_contact_area": round(stats["bed_area"], 1),
+                "height_mm": round(height, 1),
+                "score": round(score, 1),
+            })
 
         candidates.sort(key=lambda c: c["score"])
-        # Deduplicate by similar scores
-        seen_scores = set()
-        unique = []
-        for c in candidates:
-            key = round(c["score"], 0)
-            if key not in seen_scores:
-                seen_scores.add(key)
-                unique.append(c)
-            if len(unique) >= 5:
-                break
 
         return json.dumps({
             "success": True,
             "name": name,
-            "best": unique[0] if unique else None,
-            "top_candidates": unique,
+            "best": candidates[0],
+            "top_candidates": candidates,
         }, indent=2)
 
     except Exception as e:
@@ -974,37 +1407,14 @@ def convert_format(input_path: str, output_path: str) -> str:
         in_ext = os.path.splitext(input_path)[1].lower()
         out_ext = os.path.splitext(output_path)[1].lower()
 
-        # Import
-        if in_ext == ".stl":
-            from build123d import import_stl
-            shape = import_stl(input_path)
-        elif in_ext in (".step", ".stp"):
-            from build123d import import_step
-            shape = import_step(input_path)
-        elif in_ext == ".brep":
-            from build123d import import_brep
-            shape = import_brep(input_path)
-        else:
+        if in_ext not in (".stl", ".3mf", ".step", ".stp", ".brep"):
             return json.dumps({"success": False, "error": f"Unsupported input format: {in_ext}"})
-
-        # Export
-        os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
-        if out_ext == ".stl":
-            from build123d import export_stl
-            export_stl(shape, output_path)
-        elif out_ext in (".step", ".stp"):
-            from build123d import export_step
-            export_step(shape, output_path)
-        elif out_ext == ".brep":
-            from build123d import export_brep
-            export_brep(shape, output_path)
-        elif out_ext == ".3mf":
-            from build123d import Mesher
-            with Mesher() as mesher:
-                mesher.add_shape(shape)
-                mesher.write(output_path)
-        else:
+        if out_ext not in (".stl", ".3mf", ".step", ".stp", ".brep"):
             return json.dumps({"success": False, "error": f"Unsupported output format: {out_ext}"})
+
+        shape = _import_shape(input_path)
+        os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
+        _export_shape(shape, output_path)
 
         return json.dumps({
             "success": True,
@@ -1055,7 +1465,8 @@ def add_text(name: str, source_name: str, text: str, face: str = "top",
         with BuildPart() as text_part:
             with BuildSketch(sketch_plane):
                 B3dText(text, font_size, font=font)
-            extrude(amount=depth)
+            # Raised text grows out of the face; cut text goes down into it.
+            extrude(amount=depth if emboss else -depth)
 
         text_solid = text_part.part
 
@@ -1085,16 +1496,17 @@ def add_text(name: str, source_name: str, text: str, face: str = "top",
 
 @mcp.tool()
 def create_threaded_hole(name: str, source_name: str, position: str, thread_spec: str = "M3",
-                          depth: float = 10.0, insert: bool = False) -> str:
+                          depth: float = 10.0, insert: bool = False, direction: str = "-Z") -> str:
     """Add a threaded or heat-set insert hole to a model.
 
     Args:
         name: Name for the resulting model
         source_name: Name of the source model
-        position: JSON [x, y, z] position for the hole center
+        position: JSON [x, y, z] of the hole's opening, on the model surface
         thread_spec: ISO metric thread spec - M2, M2.5, M3, M4, M5, M6, M8, M10 (default M3)
-        depth: Hole depth in mm (default 10)
+        depth: Hole depth in mm, measured from the opening (default 10)
         insert: If true, use heat-set insert diameter instead of tap drill (default false)
+        direction: Drilling direction from the opening - "-Z" (down, default), "+Z", "-X", "+X", "-Y", "+Y"
     """
     if source_name not in _models:
         return json.dumps({"success": False, "error": f"Model '{source_name}' not found. Available: {list(_models.keys())}"})
@@ -1104,14 +1516,29 @@ def create_threaded_hole(name: str, source_name: str, position: str, thread_spec
         return json.dumps({"success": False, "error": f"Unknown thread spec: {thread_spec}. Supported: {list(_ISO_THREAD_TABLE.keys())}"})
 
     try:
-        from build123d import Cylinder, Pos
+        from build123d import Cylinder, Pos, Rot
 
         pos = json.loads(position) if isinstance(position, str) else position
         thread = _ISO_THREAD_TABLE[spec]
         diameter = thread["insert_drill"] if insert else thread["tap_drill"]
         radius = diameter / 2.0
 
-        hole = Pos(pos[0], pos[1], pos[2]) * Cylinder(radius, depth)
+        # direction -> (unit vector, rotation taking the cylinder's Z axis onto it)
+        directions = {
+            "-Z": ((0, 0, -1), Rot(0, 0, 0)), "+Z": ((0, 0, 1), Rot(0, 0, 0)),
+            "-X": ((-1, 0, 0), Rot(0, 90, 0)), "+X": ((1, 0, 0), Rot(0, 90, 0)),
+            "-Y": ((0, -1, 0), Rot(90, 0, 0)), "+Y": ((0, 1, 0), Rot(90, 0, 0)),
+        }
+        key = direction.upper() if direction[:1] in "+-" else f"+{direction.upper()}"
+        if key not in directions:
+            return json.dumps({"success": False, "error": f"Unknown direction: {direction}. Use {list(directions.keys())}."})
+        vec, rot = directions[key]
+
+        # Start slightly outside the surface so the opening is cut cleanly.
+        overshoot = 0.1
+        length = depth + overshoot
+        mid = [p + v * (length / 2 - overshoot) for p, v in zip(pos, vec)]
+        hole = Pos(*mid) * (rot * Cylinder(radius, length))
         shape = _models[source_name]["shape"]
         result = shape - hole
 
@@ -1127,6 +1554,7 @@ def create_threaded_hole(name: str, source_name: str, position: str, thread_spec
             "diameter_mm": diameter,
             "depth_mm": depth,
             "position": pos,
+            "direction": key,
             "bbox": entry["bbox"],
             "volume": entry["volume"],
         }, indent=2)
@@ -1148,12 +1576,13 @@ def create_enclosure(name: str, inner_width: float, inner_depth: float, inner_he
         inner_depth: Interior depth (Y) in mm
         inner_height: Interior height (Z) in mm
         wall: Wall thickness in mm (default 2.0)
-        lid_type: "snap" for snap-fit lid, "screw" for screw-post lid (default "snap")
+        lid_type: "snap" for a friction-fit lid with an alignment ridge, "screw" for a
+            flat lid with four M2.5 clearance holes matching the screw posts (default "snap")
         features: JSON list of features, e.g. '["vent_slots", "screw_posts"]'.
-            Supported: "vent_slots", "screw_posts", "cable_hole"
+            Supported: "vent_slots" (back wall), "screw_posts" (M2.5), "cable_hole" (6mm, front wall)
     """
     try:
-        from build123d import Box, Cylinder, Pos, Locations
+        from build123d import Box, Cylinder, Pos, Rot
 
         feat_list = json.loads(features) if isinstance(features, str) else features
 
@@ -1179,7 +1608,6 @@ def create_enclosure(name: str, inner_width: float, inner_depth: float, inner_he
             post_r = 3.0
             post_h = inner_height - 1.0
             hole_r = 1.25  # for M2.5 screw
-            inset = wall + post_r + 1.0
             for sx, sy in [(-1, -1), (-1, 1), (1, -1), (1, 1)]:
                 px = sx * (inner_width / 2 - post_r - 1)
                 py = sy * (inner_depth / 2 - post_r - 1)
@@ -1195,15 +1623,13 @@ def create_enclosure(name: str, inner_width: float, inner_depth: float, inner_he
             start_x = -(n_slots - 1) * slot_spacing / 2
             for i in range(n_slots):
                 sx = start_x + i * slot_spacing
-                slot = Pos(sx, od / 2, wall + inner_height * 0.3 + slot_h / 2) * Box(slot_w, wall + 1, slot_h)
+                # Centered in the wall and longer than it, so the slot goes all the way through
+                slot = Pos(sx, od / 2 - wall / 2, wall + inner_height * 0.3 + slot_h / 2) * Box(slot_w, wall + 2, slot_h)
                 body = body - slot
 
         if "cable_hole" in feat_list:
             cable_r = 3.0
-            cable_hole = Pos(0, -od / 2, wall + inner_height / 2) * Cylinder(cable_r, wall + 1)
-            # Rotate cylinder to point along Y axis
-            from build123d import Rot
-            cable_hole = Pos(0, -od / 2, wall + inner_height / 2) * (Rot(90, 0, 0) * Cylinder(cable_r, wall + 1))
+            cable_hole = Pos(0, -od / 2 + wall / 2, wall + inner_height / 2) * (Rot(90, 0, 0) * Cylinder(cable_r, wall + 2))
             body = body - cable_hole
 
         # Lid
@@ -1221,8 +1647,10 @@ def create_enclosure(name: str, inner_width: float, inner_depth: float, inner_he
             for sx, sy in [(-1, -1), (-1, 1), (1, -1), (1, 1)]:
                 px = sx * (inner_width / 2 - 3.0 - 1)
                 py = sy * (inner_depth / 2 - 3.0 - 1)
-                screw_hole = Pos(px, py, 0) * Cylinder(hole_r, wall + 1)
+                screw_hole = Pos(px, py, wall / 2) * Cylinder(hole_r, wall + 2)
                 lid = lid - screw_hole
+        else:
+            return json.dumps({"success": False, "error": f"Unknown lid_type: {lid_type}. Use snap or screw."})
 
         body_entry = _shape_to_model_entry(body, code=f"enclosure body {inner_width}x{inner_depth}x{inner_height}")
         lid_entry = _shape_to_model_entry(lid, code=f"enclosure lid for {name}")
@@ -1248,41 +1676,49 @@ def create_enclosure(name: str, inner_width: float, inner_depth: float, inner_he
 def split_model_by_color(name: str, source_name: str, assignments: str) -> str:
     """Split a model into separate STL files by face direction for multi-color printing.
 
-    Exports separate STLs compatible with Bambu Studio's multi-material workflow.
+    Each directional assignment takes a slab of the model `depth` mm thick at that side
+    of the bounding box (e.g. "top" = the top 0.8mm). "rest" takes whatever is left.
+    The parts fit together exactly and are also stored as models named <name>_filament<N>.
 
     Args:
         name: Base name for the output files
         source_name: Name of the source model
-        assignments: JSON list of color assignments, e.g.
-            '[{"faces": "top", "color": "#FF0000", "filament": 1}, {"faces": "rest", "color": "#FFFFFF", "filament": 0}]'
-            Use "rest" for all unassigned faces.
+        assignments: JSON list of color assignments, applied in order, e.g.
+            '[{"faces": "top", "color": "#FF0000", "filament": 1, "depth": 0.8},
+              {"faces": "rest", "color": "#FFFFFF", "filament": 0}]'
+            faces: "top", "bottom", "front", "back", "left", "right", or "rest".
+            depth: slab thickness in mm (default 0.8).
     """
     if source_name not in _models:
         return json.dumps({"success": False, "error": f"Model '{source_name}' not found. Available: {list(_models.keys())}"})
 
     try:
-        from build123d import export_stl, Box, Pos
+        from build123d import Box, Pos
 
         shape = _models[source_name]["shape"]
         assigns = json.loads(assignments) if isinstance(assignments, str) else assignments
 
-        model_dir = os.path.join(OUTPUT_DIR, name)
-        os.makedirs(model_dir, exist_ok=True)
         bb = shape.bounding_box()
         size = max(bb.max.X - bb.min.X, bb.max.Y - bb.min.Y, bb.max.Z - bb.min.Z) * 2 + 100
         cx = (bb.max.X + bb.min.X) / 2
         cy = (bb.max.Y + bb.min.Y) / 2
         cz = (bb.max.Z + bb.min.Z) / 2
 
-        # Map directions to cutting half-spaces
-        dir_to_box = {
-            "top":    lambda: Pos(cx, cy, bb.max.Z) * Box(size, size, size * 0.01),
-            "bottom": lambda: Pos(cx, cy, bb.min.Z) * Box(size, size, size * 0.01),
-            "front":  lambda: Pos(cx, bb.max.Y, cz) * Box(size, size * 0.01, size),
-            "back":   lambda: Pos(cx, bb.min.Y, cz) * Box(size, size * 0.01, size),
-            "right":  lambda: Pos(bb.max.X, cy, cz) * Box(size * 0.01, size, size),
-            "left":   lambda: Pos(bb.min.X, cy, cz) * Box(size * 0.01, size, size),
-        }
+        # Slab of thickness d at each side of the bounding box (matches _select_face naming)
+        def slab(face_dir: str, d: float):
+            if face_dir == "top":
+                return Pos(cx, cy, bb.max.Z - d / 2) * Box(size, size, d)
+            if face_dir == "bottom":
+                return Pos(cx, cy, bb.min.Z + d / 2) * Box(size, size, d)
+            if face_dir == "front":
+                return Pos(cx, bb.max.Y - d / 2, cz) * Box(size, d, size)
+            if face_dir == "back":
+                return Pos(cx, bb.min.Y + d / 2, cz) * Box(size, d, size)
+            if face_dir == "right":
+                return Pos(bb.max.X - d / 2, cy, cz) * Box(d, size, size)
+            if face_dir == "left":
+                return Pos(bb.min.X + d / 2, cy, cz) * Box(d, size, size)
+            return None
 
         outputs = []
         remaining = shape
@@ -1290,25 +1726,34 @@ def split_model_by_color(name: str, source_name: str, assignments: str) -> str:
             face_dir = asgn.get("faces", "rest")
             color = asgn.get("color", "#000000")
             filament = asgn.get("filament", 0)
+            depth = float(asgn.get("depth", 0.8))
 
             if face_dir == "rest":
                 part = remaining
+                remaining = None
             else:
-                # Use thin slab intersection to isolate the face region
-                slab_fn = dir_to_box.get(face_dir)
-                if slab_fn is None:
-                    return json.dumps({"success": False, "error": f"Unknown face direction: {face_dir}"})
-                # For simplicity, export the full model per assignment
-                # (actual face splitting requires more complex geometry operations)
-                part = shape
+                cutter = slab(face_dir, depth)
+                if cutter is None:
+                    return json.dumps({"success": False, "error": f"Unknown face direction: {face_dir}. Use top, bottom, front, back, left, right, or rest."})
+                if remaining is None:
+                    return json.dumps({"success": False, "error": '"rest" must be the last assignment.'})
+                part = remaining & cutter
+                remaining = remaining - cutter
 
-            stl_name = f"{name}_filament{filament}.stl"
-            stl_path = os.path.join(model_dir, stl_name)
-            export_stl(part, stl_path)
+            entry = _shape_to_model_entry(part, code=f"{face_dir} color region of {source_name}") if part is not None else None
+            if entry is None or not entry["volume"]:
+                return json.dumps({"success": False, "error": f"Assignment '{face_dir}' selects no material."})
+
+            part_name = f"{name}_filament{filament}"
+            _models[part_name] = entry
+            stl_path = _model_path(name, "stl", suffix=f"_filament{filament}")
+            _export_shape(part, stl_path)
             outputs.append({
                 "faces": face_dir,
                 "color": color,
                 "filament": filament,
+                "model": part_name,
+                "volume": entry["volume"],
                 "stl_path": stl_path,
             })
 
@@ -1317,7 +1762,7 @@ def split_model_by_color(name: str, source_name: str, assignments: str) -> str:
             "name": name,
             "source": source_name,
             "outputs": outputs,
-            "note": "Import all STLs into Bambu Studio and assign filaments per file.",
+            "note": "Import all STLs into Bambu Studio together (as one object with multiple parts) and assign a filament per part.",
         }, indent=2)
 
     except Exception as e:
@@ -1390,66 +1835,19 @@ def create_gear(name: str, module: float = 1.0, teeth: int = 20, pressure_angle:
         bore: Center bore diameter in mm, 0 for solid (default 0)
     """
     try:
-        # Try bd_warehouse first
         try:
             from bd_warehouse.gear import SpurGear
-            result = SpurGear(module=module, tooth_count=teeth, thickness=thickness,
-                              pressure_angle=pressure_angle)
         except ImportError:
-            # Fallback: mathematical involute gear generation
-            from build123d import (BuildPart, BuildSketch, Circle, Plane as B3dPlane,
-                                    Pos, extrude, Polygon, Rot, fuse)
+            return json.dumps({"success": False, "error": "create_gear needs the bd_warehouse package: pip install bd_warehouse"})
 
-            pa_rad = math.radians(pressure_angle)
-            pitch_r = module * teeth / 2
-            base_r = pitch_r * math.cos(pa_rad)
-            addendum = module
-            dedendum = 1.25 * module
-            outer_r = pitch_r + addendum
-            root_r = max(pitch_r - dedendum, 0.5)
-
-            # Generate involute curve points
-            def involute_point(base_radius, t):
-                x = base_radius * (math.cos(t) + t * math.sin(t))
-                y = base_radius * (math.sin(t) - t * math.cos(t))
-                return (x, y)
-
-            # Approximate tooth profile with points
-            n_pts = 15
-            t_max = math.sqrt((outer_r / base_r) ** 2 - 1) if outer_r > base_r else 0.5
-
-            # One side of tooth involute
-            inv_points = []
-            for i in range(n_pts + 1):
-                t = t_max * i / n_pts
-                inv_points.append(involute_point(base_r, t))
-
-            # Tooth angular width at pitch circle
-            inv_at_pitch = math.sqrt((pitch_r / base_r) ** 2 - 1) if pitch_r > base_r else 0
-            tooth_half_angle = math.pi / (2 * teeth) + math.atan(inv_at_pitch) - inv_at_pitch
-
-            # Build gear using circle approximation (simplified but printable)
-            with BuildPart() as part:
-                with BuildSketch(B3dPlane.XY):
-                    Circle(outer_r)
-                extrude(amount=thickness)
-
-            result = part.part
-
-            # Subtract root circles between teeth (simplified gear tooth)
-            notch_r = module * 0.8
-            for i in range(teeth):
-                angle = 2 * math.pi * i / teeth + math.pi / teeth
-                nx = pitch_r * math.cos(angle)
-                ny = pitch_r * math.sin(angle)
-                from build123d import Cylinder
-                notch = Pos(nx, ny, thickness / 2) * Cylinder(notch_r, thickness)
-                result = result - notch
+        result = SpurGear(module=module, tooth_count=teeth, thickness=thickness,
+                          pressure_angle=pressure_angle)
 
         # Bore hole
         if bore > 0:
             from build123d import Cylinder, Pos
-            bore_hole = Pos(0, 0, thickness / 2) * Cylinder(bore / 2, thickness)
+            gbb = result.bounding_box()
+            bore_hole = Pos(0, 0, (gbb.min.Z + gbb.max.Z) / 2) * Cylinder(bore / 2, thickness + 2)
             result = result - bore_hole
 
         entry = _shape_to_model_entry(result, code=f"spur gear m={module} z={teeth} pa={pressure_angle}")
@@ -1475,9 +1873,11 @@ def create_gear(name: str, module: float = 1.0, teeth: int = 20, pressure_angle:
 
 @mcp.tool()
 def create_hinge(name: str, hinge_type: str = "pin", params: str = "{}") -> str:
-    """Generate a two-part hinge assembly.
+    """Generate a pin hinge assembly.
 
-    Creates two models: name_leaf_a and name_leaf_b.
+    Creates three models: name_leaf_a, name_leaf_b, and name_pin. The leaves are
+    modelled in their assembled, laid-flat position with `clearance` between all
+    moving surfaces; print them separately and join them with the pin.
 
     Args:
         name: Base name for the hinge parts
@@ -1486,6 +1886,9 @@ def create_hinge(name: str, hinge_type: str = "pin", params: str = "{}") -> str:
             width (30), leaf_length (20), leaf_thickness (2),
             pin_diameter (3), clearance (0.3), barrel_count (3)
     """
+    if hinge_type != "pin":
+        return json.dumps({"success": False, "error": f"Unknown hinge_type: {hinge_type}. Supported: pin"})
+
     try:
         from build123d import Box, Cylinder, Pos, Rot
 
@@ -1500,37 +1903,43 @@ def create_hinge(name: str, hinge_type: str = "pin", params: str = "{}") -> str:
         barrel_r = pin_d / 2 + leaf_t
         total_segments = barrel_count * 2 + 1
         seg_width = width / total_segments
+        knuckle_len = seg_width - clearance  # axial gap between neighbouring knuckles
+        plate_edge = barrel_r + clearance    # each plate stays clear of the other leaf's knuckles
 
-        # Leaf A: flat plate + odd-numbered barrels
-        leaf_a = Pos(0, -leaf_len / 2, leaf_t / 2) * Box(width, leaf_len, leaf_t)
-        # Leaf B: flat plate + even-numbered barrels
-        leaf_b = Pos(0, leaf_len / 2, leaf_t / 2) * Box(width, leaf_len, leaf_t)
+        # The pin axis runs along X at y=0, z=barrel_r. Leaf A lies on -Y, leaf B on +Y.
+        leaf_a = Pos(0, -(plate_edge + leaf_len / 2), leaf_t / 2) * Box(width, leaf_len, leaf_t)
+        leaf_b = Pos(0, plate_edge + leaf_len / 2, leaf_t / 2) * Box(width, leaf_len, leaf_t)
 
         for i in range(total_segments):
             bx = -width / 2 + seg_width * (i + 0.5)
-            barrel = Pos(bx, 0, leaf_t) * (Rot(0, 0, 0) * Cylinder(barrel_r, seg_width))
-            # Actually need barrel along X axis
-            barrel = Pos(bx, 0, barrel_r) * (Rot(0, 90, 0) * Cylinder(barrel_r, seg_width))
+            barrel = Pos(bx, 0, barrel_r) * (Rot(0, 90, 0) * Cylinder(barrel_r, knuckle_len))
+            # Web joining the knuckle to its own plate
+            side = -1 if i % 2 == 0 else 1
+            web = Pos(bx, side * plate_edge / 2, leaf_t / 2) * Box(knuckle_len, plate_edge, leaf_t)
 
             if i % 2 == 0:
-                leaf_a = leaf_a + barrel
+                leaf_a = leaf_a + barrel + web
             else:
-                leaf_b = leaf_b + barrel
+                leaf_b = leaf_b + barrel + web
 
         # Pin hole through all barrels
         pin_hole = Pos(0, 0, barrel_r) * (Rot(0, 90, 0) * Cylinder(pin_d / 2 + clearance / 2, width + 2))
         leaf_a = leaf_a - pin_hole
         leaf_b = leaf_b - pin_hole
+        pin = Pos(0, 0, barrel_r) * (Rot(0, 90, 0) * Cylinder(pin_d / 2, width))
 
-        entry_a = _shape_to_model_entry(leaf_a, code=f"hinge leaf A")
-        entry_b = _shape_to_model_entry(leaf_b, code=f"hinge leaf B")
+        entry_a = _shape_to_model_entry(leaf_a, code="hinge leaf A")
+        entry_b = _shape_to_model_entry(leaf_b, code="hinge leaf B")
+        entry_pin = _shape_to_model_entry(pin, code="hinge pin")
         _models[f"{name}_leaf_a"] = entry_a
         _models[f"{name}_leaf_b"] = entry_b
+        _models[f"{name}_pin"] = entry_pin
 
         return json.dumps({
             "success": True,
             "leaf_a": {"name": f"{name}_leaf_a", "bbox": entry_a["bbox"], "volume": entry_a["volume"]},
             "leaf_b": {"name": f"{name}_leaf_b", "bbox": entry_b["bbox"], "volume": entry_b["volume"]},
+            "pin": {"name": f"{name}_pin", "bbox": entry_pin["bbox"], "volume": entry_pin["volume"]},
             "params": {"width": width, "leaf_length": leaf_len, "pin_diameter": pin_d,
                        "barrel_count": barrel_count, "clearance": clearance},
         }, indent=2)
@@ -1627,56 +2036,63 @@ def generate_label(name: str, text: str, size: str = "[60, 20, 2]", font_size: f
         # Base plate
         plate = Pos(0, 0, t / 2) * Box(w, h, t)
 
-        # Embossed text
+        # QR code: one box per horizontal run of dark modules, all fused in a single operation
+        qr_boxes = []
+        qr_area = 0.0
+        if qr_data:
+            try:
+                import qrcode
+            except ImportError:
+                return json.dumps({"success": False, "error": "QR codes need the qrcode package: pip install qrcode"})
+            qr = qrcode.QRCode(box_size=1, border=1)
+            qr.add_data(qr_data)
+            qr.make(fit=True)
+            matrix = qr.get_matrix()
+            n = len(matrix)
+
+            # Fit QR into right portion of label
+            qr_area = min(h * 0.8, w * 0.3)
+            module_size = qr_area / n
+            qr_left = w / 2 - qr_area - 2
+            qr_bottom = -qr_area / 2
+
+            for row in range(n):
+                col = 0
+                while col < n:
+                    if not matrix[row][col]:
+                        col += 1
+                        continue
+                    start = col
+                    while col < n and matrix[row][col]:
+                        col += 1
+                    run = col - start
+                    mx = qr_left + (start + run / 2) * module_size
+                    my = qr_bottom + (n - 1 - row + 0.5) * module_size
+                    qr_boxes.append(Pos(mx, my, t + text_depth / 2) * Box(run * module_size, module_size, text_depth))
+
+        # Embossed text, centred in the space left of the QR code
+        text_x = -(qr_area + 2) / 2 if qr_boxes else 0.0
         with BuildPart() as text_part:
             with BuildSketch(B3dPlane.XY.offset(t)):
                 B3dText(text, font_size)
             extrude(amount=text_depth)
-        result = plate + text_part.part
-
-        # QR code
-        if qr_data:
-            try:
-                import qrcode
-                qr = qrcode.QRCode(box_size=1, border=1)
-                qr.add_data(qr_data)
-                qr.make(fit=True)
-                matrix = qr.get_matrix()
-                qr_rows = len(matrix)
-                qr_cols = len(matrix[0]) if qr_rows > 0 else 0
-
-                # Fit QR into right portion of label
-                qr_area = min(h * 0.8, w * 0.3)
-                module_size = qr_area / max(qr_rows, qr_cols)
-                qr_origin_x = w / 2 - qr_area / 2 - 2
-                qr_origin_y = -qr_area / 2
-
-                for row in range(qr_rows):
-                    for col in range(qr_cols):
-                        if matrix[row][col]:
-                            mx = qr_origin_x + col * module_size
-                            my = qr_origin_y + (qr_rows - 1 - row) * module_size
-                            mod = Pos(mx, my, t + text_depth / 2) * Box(module_size, module_size, text_depth)
-                            result = result + mod
-            except ImportError:
-                pass  # qrcode not installed, skip QR
+        result = plate + Pos(text_x, 0, 0) * text_part.part
+        if qr_boxes:
+            result = result.fuse(*qr_boxes)
 
         entry = _shape_to_model_entry(result, code=f"label '{text}'")
         _models[name] = entry
 
         # Export
-        model_dir = os.path.join(OUTPUT_DIR, name)
-        os.makedirs(model_dir, exist_ok=True)
-        from build123d import export_stl
-        stl_path = os.path.join(model_dir, f"{name}.stl")
-        export_stl(result, stl_path)
+        stl_path = _model_path(name, "stl")
+        _export_shape(result, stl_path)
 
         return json.dumps({
             "success": True,
             "name": name,
             "text": text,
             "size_mm": dims,
-            "has_qr": bool(qr_data),
+            "has_qr": bool(qr_boxes),
             "stl_path": stl_path,
             "bbox": entry["bbox"],
             "volume": entry["volume"],
@@ -1752,16 +2168,12 @@ def _ensure_exported(name: str, fmt: str = "stl") -> str:
     """Ensure a model is exported and return the file path."""
     if name not in _models:
         raise ValueError(f"Model '{name}' not found. Use list_models() to see available models.")
-    path = os.path.join(OUTPUT_DIR, f"{name}.{fmt}")
-    if not os.path.exists(path):
-        from build123d import export_stl, export_step
-        shape = _models[name]["shape"]
-        if fmt == "stl":
-            export_stl(shape, path)
-        elif fmt == "step":
-            export_step(shape, path)
-        else:
-            raise ValueError(f"Unsupported format for publishing: {fmt}")
+    fmt = fmt.lower().strip(".")
+    if fmt not in ("stl", "step", "3mf"):
+        raise ValueError(f"Unsupported format for publishing: {fmt}")
+    # Always re-export so the published file matches the model as it is now.
+    path = _model_path(name, fmt)
+    _export_shape(_models[name]["shape"], path)
     return path
 
 
@@ -1984,7 +2396,6 @@ def publish_thingiverse(
         s3_fields = upload_info.get("fields", {})
 
         if s3_action and s3_fields:
-            import email.mime.multipart
             import io
 
             boundary = "----3dpMcpBoundary"
@@ -2226,9 +2637,9 @@ def publish_cults3d(
         with urllib.request.urlopen(req, timeout=30) as resp:
             result = json.loads(resp.read().decode())
 
-        creation_data = result.get("data", {}).get("createCreation", {})
-        errors = creation_data.get("errors", [])
-        creation = creation_data.get("creation", {})
+        creation_data = (result.get("data") or {}).get("createCreation") or {}
+        errors = creation_data.get("errors") or result.get("errors") or []
+        creation = creation_data.get("creation") or {}
 
         if errors:
             return json.dumps({"success": False, "errors": errors}, indent=2)
