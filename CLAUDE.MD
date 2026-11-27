@@ -2,13 +2,73 @@
 
 MCP server for 3D-printable CAD modeling with build123d, targeting STL export for FDM 3D printing (Bambu Lab X1C by default).
 
+
+## Project Structure
+
+```
+src/threedp_mcp/
+├── __init__.py     # __version__
+├── server.py       # Thin entrypoint — MCPServer init, tool registration, main()
+├── constants.py    # Materials, ISO threads, printer profiles, view directions, client instructions
+├── helpers.py      # Model store, code execution, export/import, face sampling, overhangs, wall thickness, preview renderer
+└── tools/
+    ├── core.py         # create, export, measure, analyze_printability, set_printer, list, get_code, delete
+    ├── transform.py    # transform, combine, import
+    ├── modification.py # shell, split, add_text, threaded_hole, fillet, chamfer
+    ├── analysis.py     # estimate, overhangs, orientation, render_preview, section, drawing, color_split
+    ├── utility.py      # shrinkage, pack, convert
+    ├── components.py   # enclosure, gear, snap_fit, hinge, dovetail, label
+    ├── mechanical.py   # threads, fasteners, bearings, sprockets, flanges, pipes, openbuilds
+    ├── community.py    # search_models
+    └── publishing.py   # github, thingiverse, myminifactory, cults3d
+skills/             # Plugin skills (workflow guides), one folder per skill
+tests/              # pytest suite; tests/test_skills.py checks the skills and docs against the server
+scripts/build_docs.py  # Regenerates docs/ from TOOLS.md
+```
+
+## Development
+
+Uses uv for package management and Make for workflow:
+
+```bash
+make install          # uv sync
+make test             # All tests (real build123d geometry; about 40 seconds)
+make lint             # ruff check
+make format           # ruff format
+make verify           # lint + test
+make docs             # Regenerate docs/ from TOOLS.md
+make run              # Start MCP server
+```
+
+Run `make verify` after changing anything under `src/`. Dependency versions are capped in
+`pyproject.toml`; raise a cap only after the tests pass against the new version.
+
+`TOOLS.md` is the source for tool documentation. After editing it run `make docs`; a test
+fails if `docs/` is out of step. Skills live in `skills/`; `tests/test_skills.py` runs their
+examples against the server, so update the skill when a tool's behaviour changes.
+
+The version is recorded in `src/threedp_mcp/__init__.py`, `pyproject.toml`, `plugin.json`,
+`.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json`; a test checks they agree.
+
+## Tool Module Pattern
+
+Each tool module exports `register(mcp, models, output_dir)`. Tools are closures over the shared
+`models` store and `output_dir`. All build123d imports are lazy (inside function bodies).
+
+- `models` is a `ModelStore`: assigning to it validates the model name.
+- Use `model_path(output_dir, name, fmt)` for output files and `store_and_export(...)` for
+  tools that export on creation; never build paths by hand.
+- Parse list and object parameters with `as_list` / `as_json` so native values and JSON strings both work.
+- Return `json.dumps({...})` with `"success"`; return a clear `"error"` rather than raising.
+- Mark read-only tools with `@mcp.tool(annotations=READ_ONLY)` and publishing tools with `PUBLISH`.
+
 ## Conventions
 
 - Sides are named the same way in every tool (text faces, open faces, color slabs, preview and drawing views): top/bottom = +Z/−Z, front/back = −Y/+Y, right/left = +X/−X. The "front" view looks at the "front" face.
 - List and object parameters (`operations`, `position`, `open_faces`, `views`, `features`, `params`, ...) take native JSON values; a JSON string also works.
 - Model names: 1–64 letters, digits, `_`, `-`, `.`, starting with a letter or digit. Reusing a name replaces the model.
 - Every tool returns JSON; check `success`, and on failure read `error`.
-- Only `create_model` and `generate_label` export files automatically. After any other tool, call `export_model` on the final model name.
+- Only `create_model`, `generate_label` and the mechanical-part tools (`create_thread`, `create_fastener`, ...) export files automatically. After any other tool, call `export_model` on the final model name.
 
 ## MCP Tools Available
 
@@ -56,6 +116,15 @@ MCP server for 3D-printable CAD modeling with build123d, targeting STL export fo
 - `create_hinge(name, hinge_type, params)` — Pin hinge: `<name>_leaf_a`, `<name>_leaf_b`, `<name>_pin`, modelled assembled with clearance.
 - `create_dovetail(name, dovetail_type, width, height, depth, angle, clearance)` — Male or female dovetail joints.
 - `generate_label(name, text, size, font_size, qr_data)` — 3D-printable label with text and optional QR code (text is centred left of the QR code and shrunk to fit the plate; see `font_size_used` and `warnings`).
+
+### Mechanical Parts (bd_warehouse)
+- `create_thread(name, thread_type, major_diameter, pitch, length, external, hand, end_finishes, size, manufacturing_compensation, solid_body)` — Real thread geometry: ISO metric, ACME, metric trapezoidal, plastic bottle. `solid_body=true` gives a printable rod (external) or 3mm-wall sleeve (internal); otherwise only the loose thread ridge.
+- `create_fastener(name, fastener_class, size, length, fastener_type, simple, hand)` — Screws, nuts, washers, heat-set inserts (14 classes). An unavailable size or standard returns the list of available ones.
+- `create_bearing(name, bearing_class, size, bearing_type)` — Reference bearing models (5 classes); `"M8-22-7"` is a 608.
+- `create_sprocket(name, num_teeth, chain_pitch, roller_diameter, thickness, bore_diameter, ...)` — Chain sprockets (defaults are ANSI #40).
+- `create_flange(name, flange_class, nps, flange_class_rating, face_type)` — ASME B16.5 pipe flanges (5 types).
+- `create_pipe(name, outer_diameter, wall_thickness, length)` — Tube centred on the origin along Z.
+- `create_openbuilds_part(name, part_type, length, rail_size)` — V-Slot rails, C-Beam rails, lead screws.
 
 ### Community
 - `search_models(query, source, max_results)` — Search Thingiverse for 3D models (requires THINGIVERSE_API_KEY env var).
@@ -141,12 +210,3 @@ result = part.part
 ## Output Directory
 
 Files are saved to `outputs/<name>/` (relative to project root), e.g. `outputs/bracket/bracket.stl`.
-
-## Development
-
-```bash
-pip install -r requirements-dev.txt
-python -m pytest tests
-```
-
-Run the tests after changing `server.py`. Dependency versions are capped in `requirements.txt`.

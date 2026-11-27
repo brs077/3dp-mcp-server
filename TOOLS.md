@@ -1,6 +1,6 @@
 # 3dp-mcp-server Tool Reference
 
-Complete documentation for all 38 MCP tools provided by `3dp-mcp-server`.
+Complete documentation for all 45 MCP tools provided by `3dp-mcp-server`.
 
 **Conventions used throughout:**
 - Every tool returns a JSON string. Failures return `{"success": false, "error": "..."}` (plus a `traceback` for unexpected errors).
@@ -21,6 +21,7 @@ Complete documentation for all 38 MCP tools provided by `3dp-mcp-server`.
 - [Analysis & Export](#analysis--export)
 - [Utility](#utility)
 - [Parametric Components](#parametric-components)
+- [Mechanical Parts](#mechanical-parts)
 - [Community](#community)
 - [Publishing](#publishing)
 
@@ -1671,6 +1672,383 @@ Create a flat label plate with embossed text, optionally including a QR code. Au
 - QR code generation requires the `qrcode` Python package (`pip install qrcode`); if it is missing the tool returns an error rather than silently omitting the code.
 - Check the result with `render_preview` using the `"top"` view.
 - Print with a color change at the text layer height for high-contrast labels, or use the multi-material workflow via `split_model_by_color`.
+
+---
+
+## Mechanical Parts
+
+Standard hardware generated with the `bd_warehouse` library. Every tool in this section stores the model and exports STL and STEP, like `create_model`.
+
+### `create_thread`
+
+Create real 3D thread geometry: ISO metric, ACME, metric trapezoidal, or plastic bottle threads.
+
+By default the result is the thread ridge alone (a set of loose helix segments) meant to be fused onto your own part. With `solid_body` it is a printable piece: a threaded rod for an external thread, or a threaded sleeve with a 3mm wall for an internal one.
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `name` | string | *required* | Name for the model |
+| `thread_type` | string | `"iso"` | `"iso"`, `"acme"`, `"metric_trapezoidal"`, or `"plastic_bottle"` |
+| `major_diameter` | float | `10.0` | Major diameter in mm (`iso` only) |
+| `pitch` | float | `1.5` | Thread pitch in mm (`iso` only) |
+| `length` | float | `20.0` | Thread length in mm (not used for `plastic_bottle`) |
+| `external` | bool | `true` | `true` = male/bolt thread, `false` = female/nut thread |
+| `hand` | string | `"right"` | `"right"` or `"left"` |
+| `end_finishes` | list | `["fade", "square"]` | Finish at the start and end: `"raw"`, `"square"`, `"fade"`, `"chamfer"` |
+| `size` | string | `""` | Required for `acme` (`"3/8"`), `metric_trapezoidal` (`"10x2"`) and `plastic_bottle` (`"L38SP400"`) |
+| `manufacturing_compensation` | float | `0.0` | FDM compensation in mm (`plastic_bottle` only; try `0.2`) |
+| `solid_body` | bool | `false` | Add the rod (external) or 3mm-wall sleeve (internal) the thread sits on |
+
+**Example usage:**
+
+```json
+{
+  "name": "create_thread",
+  "arguments": {
+    "name": "m10_rod",
+    "thread_type": "iso",
+    "major_diameter": 10,
+    "pitch": 1.5,
+    "length": 20,
+    "external": true,
+    "solid_body": true
+  }
+}
+```
+
+**Example response:**
+
+```json
+{
+  "success": true,
+  "name": "m10_rod",
+  "thread_type": "iso",
+  "external": true,
+  "hand": "right",
+  "solid_body": true,
+  "root_diameter_mm": 8.376,
+  "apex_diameter_mm": 10.0,
+  "bbox": { "min": [-5.0, -5.0, 0.0], "max": [5.0, 5.0, 21.313], "size": [10.0, 10.0, 21.313] },
+  "volume": 1376.404,
+  "outputs": {
+    "stl": "/path/to/outputs/m10_rod/m10_rod.stl",
+    "step": "/path/to/outputs/m10_rod/m10_rod.step"
+  }
+}
+```
+
+**Tips:**
+- `root_diameter_mm` and `apex_diameter_mm` let you model a matching rod or bore. For an internal thread, cut a bore of the root diameter and union the sleeve or ridge into it with `combine_models`.
+- The thread starts at Z=0 and runs up +Z, which is also the right print orientation.
+- M8 and larger print well at 0.2mm layers. Below M6, use `create_threaded_hole` with a real screw or heat-set insert.
+- For a printed nut on a printed bolt, make the internal thread's `major_diameter` 0.3-0.4mm larger than the external one.
+
+---
+
+### `create_fastener`
+
+Create a screw, nut, washer, or heat-set insert with accurate geometry, to print or to design pockets and clearances around.
+
+If the size or standard is not made for that class, the error lists the ones that are.
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `name` | string | *required* | Name for the model |
+| `fastener_class` | string | `"socket_head_cap_screw"` | Screws: `socket_head_cap_screw`, `hex_head_screw`, `button_head_screw`, `counter_sunk_screw`, `pan_head_screw`, `set_screw`, `low_profile_screw`. Nuts: `hex_nut`, `hex_nut_with_flange`, `square_nut`, `domed_cap_nut`. Washers: `plain_washer`, `chamfered_washer`. Inserts: `heat_set_nut` |
+| `size` | string | `"M3-0.5"` | Diameter-pitch, e.g. `"M5-0.8"`, `"M8-1.25"`. Washers ignore the pitch; heat-set inserts take the first variant of that thread unless one is given in full |
+| `length` | float | `10.0` | Screw length in mm (screws only) |
+| `fastener_type` | string | `""` | Standard to follow; empty selects the usual metric one for the class (e.g. `iso4762`, `iso4032`, `iso7089`) |
+| `simple` | bool | `true` | Omit the thread detail (fast; right for fit checks) |
+| `hand` | string | `"right"` | `"right"` or `"left"` |
+
+**Example usage:**
+
+```json
+{
+  "name": "create_fastener",
+  "arguments": {
+    "name": "m5_nut",
+    "fastener_class": "hex_nut",
+    "size": "M5-0.8"
+  }
+}
+```
+
+**Example response:**
+
+```json
+{
+  "success": true,
+  "name": "m5_nut",
+  "fastener_class": "hex_nut",
+  "size": "M5-0.8",
+  "fastener_type": "iso4032",
+  "bbox": { "min": [-4.618, -4.0, 0.0], "max": [4.618, 4.0, 4.7], "size": [9.236, 8.0, 4.7] },
+  "volume": 167.699,
+  "outputs": {
+    "stl": "/path/to/outputs/m5_nut/m5_nut.stl",
+    "step": "/path/to/outputs/m5_nut/m5_nut.step"
+  }
+}
+```
+
+**Tips:**
+- The returned `size` is the one actually used, which can differ from the request for washers (`"M3"`) and inserts (`"M3-0.5-Standard"`).
+- Flanged, square and domed nuts start at M4 or M5.
+- To cut a pocket, position the fastener with `transform_model` and subtract it with `combine_models`. Scale it up slightly first (`{"scale": 1.05}`) or the pocket will be a press fit.
+- Use `simple=false` only for a fastener you intend to print.
+
+---
+
+### `create_bearing`
+
+Create a model of a standard bearing, for designing housings and checking fits. If the size is not made in that class, the error lists the ones that are.
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `name` | string | *required* | Name for the model |
+| `bearing_class` | string | `"deep_groove_ball"` | `deep_groove_ball`, `capped_deep_groove_ball`, `angular_contact_ball`, `cylindrical_roller`, `tapered_roller` |
+| `size` | string | `"M8-22-7"` | Bore-OD-width in mm (`"M8-22-7"` is a 608 bearing) |
+| `bearing_type` | string | `"SKT"` | Manufacturer specification |
+
+**Example usage:**
+
+```json
+{
+  "name": "create_bearing",
+  "arguments": {
+    "name": "bearing_608",
+    "bearing_class": "deep_groove_ball",
+    "size": "M8-22-7"
+  }
+}
+```
+
+**Example response:**
+
+```json
+{
+  "success": true,
+  "name": "bearing_608",
+  "bearing_class": "deep_groove_ball",
+  "size": "M8-22-7",
+  "bbox": { "min": [-11.0, -11.0, 0.0], "max": [11.0, 11.0, 7.0], "size": [22.0, 22.0, 7.0] },
+  "volume": 1658.978,
+  "outputs": {
+    "stl": "/path/to/outputs/bearing_608/bearing_608.stl",
+    "step": "/path/to/outputs/bearing_608/bearing_608.step"
+  }
+}
+```
+
+**Tips:**
+- Bearings are reference models, not printable parts.
+- For a housing, model the pocket at the outer diameter plus about 0.1mm for a press fit, with a shoulder that supports only the outer race.
+- Roller and angular-contact bearings start at larger bores (M10 to M15).
+
+---
+
+### `create_sprocket`
+
+Create a chain sprocket. The defaults are for ANSI #40 chain.
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `name` | string | *required* | Name for the model |
+| `num_teeth` | int | `18` | Number of teeth (at least 3) |
+| `chain_pitch` | float | `12.7` | Chain pitch in mm |
+| `roller_diameter` | float | `7.9375` | Chain roller diameter in mm |
+| `thickness` | float | `2.1336` | Plate thickness in mm |
+| `bore_diameter` | float | `0.0` | Centre bore in mm (0 = solid) |
+| `num_mount_bolts` | int | `0` | Number of mounting holes |
+| `mount_bolt_diameter` | float | `0.0` | Mounting hole diameter in mm |
+| `bolt_circle_diameter` | float | `0.0` | Bolt circle diameter in mm |
+| `clearance` | float | `0.0` | Extra clearance between chain and sprocket in mm |
+
+**Example usage:**
+
+```json
+{
+  "name": "create_sprocket",
+  "arguments": {
+    "name": "sprocket_40",
+    "num_teeth": 18,
+    "bore_diameter": 10,
+    "clearance": 0.2
+  }
+}
+```
+
+**Example response:**
+
+```json
+{
+  "success": true,
+  "name": "sprocket_40",
+  "num_teeth": 18,
+  "chain_pitch_mm": 12.7,
+  "pitch_diameter_mm": 73.14,
+  "bore_diameter_mm": 10,
+  "bbox": { "min": [-38.334, -38.653, -1.067], "max": [38.334, 38.653, 1.067], "size": [76.667, 77.305, 2.134] },
+  "volume": 8056.91,
+  "outputs": {
+    "stl": "/path/to/outputs/sprocket_40/sprocket_40.stl",
+    "step": "/path/to/outputs/sprocket_40/sprocket_40.step"
+  }
+}
+```
+
+**Tips:**
+- Common chains (pitch / roller in mm): #25 = 6.35 / 3.30, #35 = 9.525 / 5.08, #40 = 12.7 / 7.9375, #50 = 15.875 / 10.16.
+- Print flat with at least four perimeters; `clearance=0.2` helps the chain seat on a printed sprocket.
+
+---
+
+### `create_flange`
+
+Create an ASME B16.5 pipe flange.
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `name` | string | *required* | Name for the model |
+| `flange_class` | string | `"blind"` | `blind`, `slip_on`, `weld_neck`, `lapped`, `socket_weld` |
+| `nps` | string | `"2"` | Nominal pipe size in inches: `"1/2"` to `"24"` |
+| `flange_class_rating` | int | `150` | Pressure class: 150, 300, 400, 600, 900, 1500, 2500 |
+| `face_type` | string | `"Raised"` | `Flat`, `Raised`, `Ring`, `Tongue`, `Groove`, `Male`, `Female` (ignored for lapped flanges) |
+
+**Example usage:**
+
+```json
+{
+  "name": "create_flange",
+  "arguments": {
+    "name": "flange_2in",
+    "flange_class": "slip_on",
+    "nps": "2",
+    "flange_class_rating": 150
+  }
+}
+```
+
+**Example response:**
+
+```json
+{
+  "success": true,
+  "name": "flange_2in",
+  "flange_class": "slip_on",
+  "nps": "2",
+  "class_rating": 150,
+  "face_type": "Raised",
+  "bbox": { "min": [-75.0, -75.0, 0.0], "max": [75.0, 75.0, 26.0], "size": [150.0, 150.0, 26.0] },
+  "volume": 258191.726,
+  "outputs": {
+    "stl": "/path/to/outputs/flange_2in/flange_2in.stl",
+    "step": "/path/to/outputs/flange_2in/flange_2in.step"
+  }
+}
+```
+
+**Tips:**
+- Flanges are large: check bed fit with `analyze_printability`.
+- `face_type` is returned as `null` for lapped flanges, which have none.
+
+---
+
+### `create_pipe`
+
+Create a plain pipe or tube section, centred on the origin with its axis along Z.
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `name` | string | *required* | Name for the model |
+| `outer_diameter` | float | `25.0` | Outer diameter in mm |
+| `wall_thickness` | float | `2.0` | Wall thickness in mm |
+| `length` | float | `100.0` | Length in mm |
+
+**Example usage:**
+
+```json
+{
+  "name": "create_pipe",
+  "arguments": {
+    "name": "tube",
+    "outer_diameter": 25,
+    "wall_thickness": 2,
+    "length": 100
+  }
+}
+```
+
+**Example response:**
+
+```json
+{
+  "success": true,
+  "name": "tube",
+  "outer_diameter_mm": 25,
+  "inner_diameter_mm": 21,
+  "wall_thickness_mm": 2,
+  "length_mm": 100,
+  "bbox": { "min": [-12.5, -12.5, -50.0], "max": [12.5, 12.5, 50.0], "size": [25.0, 25.0, 100.0] },
+  "volume": 14451.326,
+  "outputs": {
+    "stl": "/path/to/outputs/tube/tube.stl",
+    "step": "/path/to/outputs/tube/tube.step"
+  }
+}
+```
+
+**Tips:**
+- The pipe spans Z = -length/2 to +length/2. Use `transform_model` with `{"place_on_bed": true}` before printing.
+- A wall thicker than the radius is rejected.
+
+---
+
+### `create_openbuilds_part`
+
+Create OpenBuilds linear-motion parts as reference models for designing brackets, mounts and jigs.
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `name` | string | *required* | Name for the model |
+| `part_type` | string | `"v_slot_rail"` | `"v_slot_rail"`, `"c_beam_rail"`, or `"lead_screw"` (8mm metric) |
+| `length` | float | `200.0` | Length in mm |
+| `rail_size` | string | `"20x20"` | V-Slot profile: `"20x20"`, `"20x40"`, `"20x60"`, `"20x80"`, `"40x40"` (`v_slot_rail` only) |
+
+**Example usage:**
+
+```json
+{
+  "name": "create_openbuilds_part",
+  "arguments": {
+    "name": "rail",
+    "part_type": "v_slot_rail",
+    "rail_size": "20x40",
+    "length": 200
+  }
+}
+```
+
+**Example response:**
+
+```json
+{
+  "success": true,
+  "name": "rail",
+  "part_type": "v_slot_rail",
+  "length_mm": 200,
+  "bbox": { "min": [-10.0, -20.0, 0.0], "max": [10.0, 20.0, 200.0], "size": [20.0, 40.0, 200.0] },
+  "volume": 58548.687,
+  "outputs": {
+    "stl": "/path/to/outputs/rail/rail.stl",
+    "step": "/path/to/outputs/rail/rail.step"
+  }
+}
+```
+
+**Tips:**
+- These model bought parts; subtract them (scaled up slightly for clearance) from a printed bracket to get a matching slot.
 
 ---
 

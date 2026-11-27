@@ -4,7 +4,7 @@ import os
 
 import pytest
 
-import server as s
+from tests.toolbox import REPO_ROOT, s
 
 BOX_VOLUME = 40 * 30 * 20
 
@@ -16,10 +16,12 @@ def shape(name):
 def probe_volume(name, x, y, z, size=0.1):
     """Volume of model material inside a tiny cube at (x, y, z); 0 means empty space."""
     from build123d import Box, Pos
+
     return (shape(name) & (Pos(x, y, z) * Box(size, size, size))).volume
 
 
 # ── create / export / import ─────────────────────────────────────────────────
+
 
 def test_create_model_exports_stl_and_step(call):
     r = call(s.create_model, "box", "result = Box(40, 30, 20)")
@@ -84,6 +86,7 @@ def test_list_get_code_and_delete(call, box):
 
 
 # ── measurement and analysis ─────────────────────────────────────────────────
+
 
 def test_measure_model(call, box):
     r = call(s.measure_model, box)
@@ -201,6 +204,7 @@ def test_shrinkage_compensation_scales_up(call, box):
 
 # ── modification ─────────────────────────────────────────────────────────────
 
+
 def test_transform_operations(call, box):
     assert call(s.transform_model, "a", box, '{"scale": 2}')["bbox"]["size"] == [80, 60, 40]
     assert call(s.transform_model, "b", box, '{"scale": [1, 2, 3]}')["bbox"]["size"] == [40, 60, 60]
@@ -273,19 +277,23 @@ def test_add_text(call, box):
 def test_threaded_hole_depth_is_measured_from_the_opening(call, box):
     r = call(s.create_threaded_hole, "h", box, "[0, 0, 10]", "M3", 10.0)
     assert r["success"], r.get("error")
-    assert BOX_VOLUME - r["volume"] == pytest.approx(math.pi * 1.25 ** 2 * 10, rel=1e-3)
-    assert probe_volume("h", 0, 0, 0.5) == 0      # 9.5 mm down: still in the hole
-    assert probe_volume("h", 0, 0, -0.5) > 0      # 10.5 mm down: solid
+    assert BOX_VOLUME - r["volume"] == pytest.approx(math.pi * 1.25**2 * 10, rel=1e-3)
+    assert probe_volume("h", 0, 0, 0.5) == 0  # 9.5 mm down: still in the hole
+    assert probe_volume("h", 0, 0, -0.5) > 0  # 10.5 mm down: solid
 
     side = call(s.create_threaded_hole, "side", box, "[20, 0, 0]", "M4", 8.0, insert=True, direction="-X")
     assert side["diameter_mm"] == 5.0
-    assert BOX_VOLUME - side["volume"] == pytest.approx(math.pi * 2.5 ** 2 * 8, rel=1e-3)
+    assert BOX_VOLUME - side["volume"] == pytest.approx(math.pi * 2.5**2 * 8, rel=1e-3)
     assert not call(s.create_threaded_hole, "bad", box, "[0, 0, 10]", "M7")["success"]
 
 
 def test_split_model_by_color_produces_distinct_parts(call, box):
-    r = call(s.split_model_by_color, "col", box,
-             '[{"faces": "top", "filament": 1, "depth": 1.0}, {"faces": "rest", "filament": 0}]')
+    r = call(
+        s.split_model_by_color,
+        "col",
+        box,
+        '[{"faces": "top", "filament": 1, "depth": 1.0}, {"faces": "rest", "filament": 0}]',
+    )
     assert r["success"], r.get("error")
     top, rest = r["outputs"]
     assert top["volume"] == pytest.approx(40 * 30 * 1)
@@ -334,6 +342,7 @@ def test_pack_models(call, box):
 
 # ── parametric components ────────────────────────────────────────────────────
 
+
 def test_enclosure_features_cut_through_the_walls(call):
     plain = call(s.create_enclosure, "p", 60, 40, 25)
     r = call(s.create_enclosure, "e", 60, 40, 25, features='["vent_slots", "cable_hole"]')
@@ -377,7 +386,7 @@ def test_gear(call):
     assert r["pitch_diameter"] == 20
     assert max(r["bbox"]["size"][:2]) == pytest.approx(22, abs=0.5)
     bored = call(s.create_gear, "gb", module=1.0, teeth=20, thickness=5.0, bore=5.0)
-    assert r["volume"] - bored["volume"] == pytest.approx(math.pi * 2.5 ** 2 * 5, rel=1e-2)
+    assert r["volume"] - bored["volume"] == pytest.approx(math.pi * 2.5**2 * 5, rel=1e-2)
 
 
 def test_snap_fit_and_dovetail(call):
@@ -399,6 +408,7 @@ def test_generate_label(call):
 
 def test_generate_label_with_qr_is_fast(call):
     import time
+
     start = time.time()
     r = call(s.generate_label, "qr", "PLA", qr_data="https://example.com/some/longer/path")
     assert r["success"], r.get("error")
@@ -409,19 +419,23 @@ def test_generate_label_with_qr_is_fast(call):
 
 # ── error handling and publishing helpers ────────────────────────────────────
 
-@pytest.mark.parametrize("tool,args", [
-    (s.export_model, ("ghost",)),
-    (s.measure_model, ("ghost",)),
-    (s.analyze_printability, ("ghost",)),
-    (s.get_model_code, ("ghost",)),
-    (s.transform_model, ("x", "ghost", "{}")),
-    (s.estimate_print, ("ghost",)),
-    (s.shell_model, ("x", "ghost")),
-    (s.fillet_model, ("x", "ghost")),
-    (s.analyze_overhangs, ("ghost",)),
-    (s.suggest_orientation, ("ghost",)),
-    (s.delete_model, ("ghost",)),
-])
+
+@pytest.mark.parametrize(
+    "tool,args",
+    [
+        (s.export_model, ("ghost",)),
+        (s.measure_model, ("ghost",)),
+        (s.analyze_printability, ("ghost",)),
+        (s.get_model_code, ("ghost",)),
+        (s.transform_model, ("x", "ghost", "{}")),
+        (s.estimate_print, ("ghost",)),
+        (s.shell_model, ("x", "ghost")),
+        (s.fillet_model, ("x", "ghost")),
+        (s.analyze_overhangs, ("ghost",)),
+        (s.suggest_orientation, ("ghost",)),
+        (s.delete_model, ("ghost",)),
+    ],
+)
 def test_missing_model_is_reported(call, tool, args):
     r = call(tool, *args)
     assert r["success"] is False
@@ -448,20 +462,22 @@ def test_network_tools_fail_cleanly_without_credentials(call, box, monkeypatch):
 
 def test_every_tool_is_registered():
     import asyncio
+
     tools = asyncio.run(s.mcp.list_tools())
     names = {t.name for t in tools}
-    assert len(names) == 38
+    assert len(names) == 45
     assert {"render_preview", "delete_model", "fillet_model", "chamfer_model", "set_printer"} <= names
 
 
 # ── interface: names, native arguments, errors ───────────────────────────────
+
 
 @pytest.mark.parametrize("bad", ["../escape", "a/b", "", ".hidden", "x" * 65, "sp ace"])
 def test_invalid_model_names_are_rejected(call, bad, tmp_path):
     r = call(s.create_model, bad, "result = Box(1, 1, 1)")
     assert not r["success"] and "Invalid model name" in r["error"]
     assert bad not in s._models
-    assert os.listdir(tmp_path) == []
+    assert os.listdir(s.OUTPUT_DIR) == []
     assert not call(s.transform_model, bad, "nothing", "{}")["success"]
 
 
@@ -485,10 +501,17 @@ def test_native_and_json_string_arguments_are_equivalent(call, box):
     a = call(s.transform_model, "a", box, [{"rotate": [0, 0, 90]}, {"translate": [1, 2, 3]}])
     b = call(s.transform_model, "b", box, '[{"rotate": [0, 0, 90]}, {"translate": [1, 2, 3]}]')
     assert a["success"] and a["bbox"] == b["bbox"]
-    assert call(s.shell_model, "s1", box, 2.0, ["top"])["volume"] == call(s.shell_model, "s2", box, 2.0, '["top"]')["volume"]
-    assert call(s.shell_model, "s3", box, 2.0, "top")["volume"] == call(s.shell_model, "s1", box, 2.0, ["top"])["volume"]
+    assert (
+        call(s.shell_model, "s1", box, 2.0, ["top"])["volume"]
+        == call(s.shell_model, "s2", box, 2.0, '["top"]')["volume"]
+    )
+    assert (
+        call(s.shell_model, "s3", box, 2.0, "top")["volume"] == call(s.shell_model, "s1", box, 2.0, ["top"])["volume"]
+    )
     assert call(s.create_threaded_hole, "h", box, [0, 0, 10])["success"]
-    assert call(s.split_model, "sp", box, {"axis": "X", "offset": 5}, "above")["results"]["sp"]["volume"] == pytest.approx(15 * 30 * 20)
+    assert call(s.split_model, "sp", box, {"axis": "X", "offset": 5}, "above")["results"]["sp"][
+        "volume"
+    ] == pytest.approx(15 * 30 * 20)
     assert call(s.create_hinge, "hg", params={"width": 40})["leaf_a"]["bbox"]["size"][0] == pytest.approx(40, abs=0.5)
     assert call(s.create_enclosure, "e", 60, 40, 25, features=["vent_slots"])["features"] == ["vent_slots"]
     assert call(s.generate_label, "l", "Hi", size=[80, 30, 3])["bbox"]["size"][:2] == pytest.approx([80, 30])
@@ -515,9 +538,18 @@ def test_split_model_away_from_the_origin(call):
 
 # ── faces and views use one naming ───────────────────────────────────────────
 
-@pytest.mark.parametrize("face,axis,sign", [
-    ("top", 2, 1), ("bottom", 2, -1), ("front", 1, -1), ("back", 1, 1), ("right", 0, 1), ("left", 0, -1),
-])
+
+@pytest.mark.parametrize(
+    "face,axis,sign",
+    [
+        ("top", 2, 1),
+        ("bottom", 2, -1),
+        ("front", 1, -1),
+        ("back", 1, 1),
+        ("right", 0, 1),
+        ("left", 0, -1),
+    ],
+)
 def test_face_names_map_to_axes(call, box, face, axis, sign):
     half = [20, 15, 10][axis]
     r = call(s.add_text, "t", box, "A", face=face, depth=1.0, font_size=6)
@@ -527,9 +559,17 @@ def test_face_names_map_to_axes(call, box, face, axis, sign):
     assert s._VIEWS[face][0][axis] == sign  # the view of the same name looks at that face
 
 
-@pytest.mark.parametrize("face,wide_axis,tall_axis", [
-    ("top", 0, 1), ("bottom", 0, 1), ("front", 0, 2), ("back", 0, 2), ("left", 1, 2), ("right", 1, 2),
-])
+@pytest.mark.parametrize(
+    "face,wide_axis,tall_axis",
+    [
+        ("top", 0, 1),
+        ("bottom", 0, 1),
+        ("front", 0, 2),
+        ("back", 0, 2),
+        ("left", 1, 2),
+        ("right", 1, 2),
+    ],
+)
 def test_text_is_upright_on_every_face(call, face, wide_axis, tall_axis):
     call(s.create_model, "cube", "result = Box(60, 60, 60)")
     call(s.add_text, "t", "cube", "WIDE", face=face, depth=1.0, font_size=8, emboss=False)
@@ -541,13 +581,19 @@ def test_text_is_upright_on_every_face(call, face, wide_axis, tall_axis):
 
 def test_shell_open_front_and_color_front_use_minus_y(call, box):
     call(s.shell_model, "sh", box, 2.0, ["front"])
-    assert probe_volume("sh", 0, -14.5, 0) == 0     # front wall (-Y) is open
-    assert probe_volume("sh", 0, 14.5, 0) > 0       # back wall is still there
-    r = call(s.split_model_by_color, "c", box, [{"faces": "front", "filament": 1, "depth": 1}, {"faces": "rest", "filament": 0}])
+    assert probe_volume("sh", 0, -14.5, 0) == 0  # front wall (-Y) is open
+    assert probe_volume("sh", 0, 14.5, 0) > 0  # back wall is still there
+    call(
+        s.split_model_by_color,
+        "c",
+        box,
+        [{"faces": "front", "filament": 1, "depth": 1}, {"faces": "rest", "filament": 0}],
+    )
     assert s._models["c_filament1"]["bbox"]["max"][1] == pytest.approx(-14)
 
 
 # ── validation and guidance ──────────────────────────────────────────────────
+
 
 def test_printability_warns_about_separate_solids(call):
     call(s.create_model, "two", "result = Box(10, 10, 10) + Pos(30, 0, 0) * Box(10, 10, 10)")
@@ -587,11 +633,12 @@ def test_screw_lid_gets_posts_that_reach_the_lid_and_grip_the_screw(call):
     assert "screw_posts" in r["features"]
     body = shape("e_body")
     top = body.bounding_box().max.Z
-    assert top == pytest.approx(29)                              # rim the lid rests on
-    assert probe_volume("e_body", 26 + 2.5, 16, top - 0.1) > 0   # post wall reaches the lid
-    assert probe_volume("e_body", 26, 16, top - 0.1) == 0        # pilot hole is open
-    assert probe_volume("e_body", 26 + 1.15, 16, 10) > 0         # ...and narrower than the M2.5 thread (r 1.25)
+    assert top == pytest.approx(29)  # rim the lid rests on
+    assert probe_volume("e_body", 26 + 2.5, 16, top - 0.1) > 0  # post wall reaches the lid
+    assert probe_volume("e_body", 26, 16, top - 0.1) == 0  # pilot hole is open
+    assert probe_volume("e_body", 26 + 1.15, 16, 10) > 0  # ...and narrower than the M2.5 thread (r 1.25)
     from build123d import Pos, Rot
+
     closed = Pos(0, 0, top + 2) * (Rot(180, 0, 0) * shape("e_lid"))
     assert (body & closed).volume == pytest.approx(0, abs=1e-6)
     assert not call(s.create_enclosure, "x", 60, 40, 25, features=["windows"])["success"]
@@ -607,8 +654,9 @@ def test_dovetail_pair_fits_and_reports_requested_height(call):
 
 def test_server_describes_itself_to_clients():
     import asyncio
+
     assert s.__version__ == "2.0.0"
-    with open(os.path.join(os.path.dirname(s.__file__), "README.MD"), encoding="utf-8") as f:
+    with open(os.path.join(REPO_ROOT, "README.MD"), encoding="utf-8") as f:
         assert f"Version {s.__version__}" in f.read()
     assert "render_preview" in s.mcp.instructions
     tools = {t.name: t for t in asyncio.run(s.mcp.list_tools())}
@@ -621,14 +669,17 @@ def test_server_describes_itself_to_clients():
         assert tool.description and "Args:" in tool.description or not tool.input_schema.get("properties")
 
 
-@pytest.mark.parametrize("code,expected", [
-    ("result = Cylinder(8, 12)", 12),                              # limited by height
-    ("result = Sphere(10)", 20),
-    ("result = Cylinder(10, 20) - Cylinder(4, 20)", 6),            # tube wall
-    ("result = Cylinder(10, 20) - Cylinder(9.5, 20)", 0.5),        # thin tube
-    ("result = mirror(Cylinder(10, 20) - Cylinder(4, 20), about=Plane.YZ)", 6),
-    ("result = Pos(0, 0, 2.5) * Box(60, 40, 5) - Pos(20, 10, 2.5) * Cylinder(1.7, 10)", 5),
-])
+@pytest.mark.parametrize(
+    "code,expected",
+    [
+        ("result = Cylinder(8, 12)", 12),  # limited by height
+        ("result = Sphere(10)", 20),
+        ("result = Cylinder(10, 20) - Cylinder(4, 20)", 6),  # tube wall
+        ("result = Cylinder(10, 20) - Cylinder(9.5, 20)", 0.5),  # thin tube
+        ("result = mirror(Cylinder(10, 20) - Cylinder(4, 20), about=Plane.YZ)", 6),
+        ("result = Pos(0, 0, 2.5) * Box(60, 40, 5) - Pos(20, 10, 2.5) * Cylinder(1.7, 10)", 5),
+    ],
+)
 def test_wall_thickness_on_curved_and_mirrored_shapes(call, code, expected):
     call(s.create_model, "m", code)
     assert call(s.analyze_printability, "m")["checks"]["min_wall_mm"] == pytest.approx(expected, abs=0.05)
@@ -642,7 +693,7 @@ def test_plain_cylinder_is_printable(call):
 
 def test_overhangs_survive_mirroring_and_booleans(call):
     call(s.create_model, "dome", "result = mirror(Sphere(10) & Pos(0, 0, 10) * Box(30, 30, 20), about=Plane.YZ)")
-    assert call(s.analyze_overhangs, "dome")["overhang_area"] == 0          # upper hemisphere on its flat base
+    assert call(s.analyze_overhangs, "dome")["overhang_area"] == 0  # upper hemisphere on its flat base
     call(s.create_model, "bowl", "result = mirror(Sphere(10) & Pos(0, 0, -10) * Box(30, 30, 20), about=Plane.YZ)")
     r = call(s.analyze_overhangs, "bowl")
     # Lower hemisphere steeper than 45 degrees is 184 mm2; the ~31 mm2 cap within 0.5 mm of the

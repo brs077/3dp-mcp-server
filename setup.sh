@@ -1,7 +1,7 @@
 #!/bin/bash
 set -e
 
-# 3DP MCP Server — Setup Script for macOS
+# 3DP MCP Server — setup with pip for macOS and Linux (the Makefile uses uv instead)
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 VENV_DIR="$SCRIPT_DIR/.venv"
 
@@ -35,7 +35,7 @@ source "$VENV_DIR/bin/activate"
 
 echo "Installing dependencies (this may take a few minutes for build123d)..."
 pip install --upgrade pip -q
-pip install -r "$SCRIPT_DIR/requirements.txt" -q
+pip install -e "$SCRIPT_DIR" -q
 
 echo ""
 echo "[OK] Dependencies installed"
@@ -43,8 +43,8 @@ echo "[OK] Dependencies installed"
 echo "Verifying build123d..."
 python3 -c "from build123d import Box; b = Box(10,10,10); print(f'[OK] build123d works — test cube volume: {b.volume:.1f} mm³')"
 
-echo "Verifying MCP..."
-python3 -c "from mcp.server.mcpserver import MCPServer; print('[OK] MCP server framework works')"
+echo "Verifying the server..."
+python3 -c "import asyncio, threedp_mcp.server as s; print(f'[OK] 3dp-mcp-server {s.__version__} with {len(asyncio.run(s.mcp.list_tools()))} tools')"
 
 mkdir -p "$SCRIPT_DIR/outputs"
 
@@ -52,14 +52,14 @@ echo ""
 echo "Registering MCP server with Claude Code..."
 if command -v claude &>/dev/null; then
     claude mcp add 3dp-mcp-server \
-        "$VENV_DIR/bin/python3" "$SCRIPT_DIR/server.py" \
+        "$VENV_DIR/bin/threedp-mcp" \
         -s user
     echo "[OK] MCP server registered with Claude Code"
 else
     echo "[SKIP] 'claude' CLI not found in PATH."
     echo "  Run this manually after installing Claude Code:"
     echo ""
-    echo "  claude mcp add 3dp-mcp-server $VENV_DIR/bin/python3 $SCRIPT_DIR/server.py -s user"
+    echo "  claude mcp add 3dp-mcp-server $VENV_DIR/bin/threedp-mcp -s user"
 fi
 
 echo ""

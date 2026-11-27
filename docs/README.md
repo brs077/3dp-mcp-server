@@ -2,7 +2,7 @@
 
 # 3DP MCP Server — Tool Reference
 
-Documentation for all 38 MCP tools provided by `3dp-mcp-server`. Each tool has its own page with parameters, examples, and tips. The same content is available on one page in [TOOLS.md](../TOOLS.md).
+Documentation for all 45 MCP tools provided by `3dp-mcp-server`. Each tool has its own page with parameters, examples, and tips. The same content is available on one page in [TOOLS.md](../TOOLS.md).
 
 ## Conventions
 
@@ -76,6 +76,18 @@ Documentation for all 38 MCP tools provided by `3dp-mcp-server`. Each tool has i
 | [create_hinge](tools/create_hinge.md) | Generate a pin hinge. |
 | [create_dovetail](tools/create_dovetail.md) | Generate a dovetail joint (male or female half) for interlocking two parts. |
 | [generate_label](tools/generate_label.md) | Create a flat label plate with embossed text, optionally including a QR code. |
+
+## Mechanical Parts
+
+| Tool | Description |
+|------|-------------|
+| [create_thread](tools/create_thread.md) | Create real 3D thread geometry: ISO metric, ACME, metric trapezoidal, or plastic bottle threads. |
+| [create_fastener](tools/create_fastener.md) | Create a screw, nut, washer, or heat-set insert with accurate geometry, to print or to design pockets and clearances around. |
+| [create_bearing](tools/create_bearing.md) | Create a model of a standard bearing, for designing housings and checking fits. |
+| [create_sprocket](tools/create_sprocket.md) | Create a chain sprocket. |
+| [create_flange](tools/create_flange.md) | Create an ASME B16.5 pipe flange. |
+| [create_pipe](tools/create_pipe.md) | Create a plain pipe or tube section, centred on the origin with its axis along Z. |
+| [create_openbuilds_part](tools/create_openbuilds_part.md) | Create OpenBuilds linear-motion parts as reference models for designing brackets, mounts and jigs. |
 
 ## Community
 

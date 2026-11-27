@@ -10,43 +10,74 @@ With it, Claude can:
 - check printability: measured wall thickness, overhangs, fit on your printer's bed
 - pick a print orientation, split or pack parts, and estimate filament, cost, and time
 - generate enclosures, hinges, gears, dovetails, snap-fits, threaded holes, and labels
+- generate standard hardware: real threads, screws, nuts, bearings, sprockets, flanges, extrusions
 - import and modify existing STL, 3MF, and STEP files
 - publish to GitHub Releases, Thingiverse, MyMiniFactory, or Cults3D
 
-## Quick Setup
+Also available as a **Claude Code plugin** — install it and all 45 tools and 7 skills are available automatically.
 
-### macOS
+## Install as Plugin (Recommended)
+
+Add the marketplace and install the plugin from within Claude Code:
+
+```
+/plugin marketplace add brs077/3dp-mcp-server
+/plugin install 3dp-mcp-server@3dp-tools
+```
+
+The plugin sets up a Python environment and installs dependencies on first use. Requires Python 3.11+ and [uv](https://docs.astral.sh/uv/).
+
+### Plugin Skills
+
+Once installed, Claude gains seven workflow skills:
+
+| Skill | Use it for |
+|-------|------------|
+| `design-model` | Modelling a new part: write, preview, check, fix, export |
+| `design-enclosure` | Cases and project boxes for boards and electronics |
+| `design-mating-parts` | Joints, clearances, hinges, gears, threaded holes |
+| `mechanical-parts` | Real threads, fasteners, bearings, sprockets, flanges, extrusions |
+| `modify-model` | Importing and modifying STL, 3MF, or STEP files |
+| `print-prep` | Orientation, supports, bed fit, packing, multi-colour, estimates |
+| `publish-model` | Sharing a finished model |
+
+## Manual Setup (Alternative)
+
+With uv:
 
 ```bash
 git clone https://github.com/brs077/3dp-mcp-server.git
 cd 3dp-mcp-server
-bash setup.sh
+make install
+claude mcp add 3dp-mcp-server -- uv run --directory "$(pwd)" threedp-mcp
 ```
 
-### Windows 11
+Without uv, `bash setup.sh` creates a virtual environment with pip, installs the package, and registers the server with Claude Code.
 
-**Option A** — Double-click `setup.bat` in File Explorer.
+To load the repository as a local plugin instead (tools and skills):
 
-**Option B** — Run from PowerShell:
-
-```powershell
-git clone https://github.com/brs077/3dp-mcp-server.git
-cd 3dp-mcp-server
-powershell -ExecutionPolicy Bypass -File setup.ps1
+```bash
+claude plugin add /path/to/3dp-mcp-server
 ```
 
-That's it. Start a new Claude Code session and ask it to create a model.
+### Upgrading from 1.x
 
-Upgrading from 1.x: pull, then re-run the setup script. It reinstalls the dependencies at the versions 2.0 needs (`mcp` 2.x, `build123d` 0.13.x).
+Pull, then run `make install` (or re-run `setup.sh`). This reinstalls the dependencies at the versions 2.0 needs (`mcp` 2.x, `build123d` 0.13.x). Read the breaking changes below first.
 
 ## What's new in 2.0
 
 **Breaking changes**
 
 - **Side names are unified.** `front`/`back` now mean −Y/+Y in `add_text`, `shell_model`, and `split_model_by_color`, matching the preview and drawing views. In 1.x these three tools treated `front` as +Y.
-- **Requires `mcp` 2.x and `build123d` 0.13.x.** Versions are capped in `requirements.txt`.
+- **Requires `mcp` 2.x and `build123d` 0.13.x.** Versions are capped in `pyproject.toml`. (`mcp` 2.0 renamed `FastMCP`, which stopped 1.x from starting at all.)
 
-Smaller behaviour changes: `create_threaded_hole` measures depth from the hole's opening; `create_hinge` also produces a pin; `create_gear` needs `bd_warehouse` and no longer falls back to an approximate shape; model names are restricted to letters, digits, `_`, `-` and `.`.
+Smaller behaviour changes:
+
+- `create_threaded_hole` measures depth from the hole's opening.
+- `create_hinge` also produces a pin.
+- `create_gear` needs `bd_warehouse` and no longer falls back to an approximate shape.
+- Model names are restricted to letters, digits, `_`, `-` and `.`.
+- The `parametric-components` skill is replaced by `design-enclosure` and `design-mating-parts`.
 
 **New tools**
 
@@ -57,47 +88,37 @@ Smaller behaviour changes: `create_threaded_hole` measures depth from the hole's
 
 **Fixed**
 
-- Six tools that failed on every call with current `build123d`: `transform_model`, `shell_model`, `section_view`, `export_drawing`, 3MF export, and `convert_format`
+- Tools that failed on every call with current `build123d`: `transform_model`, `shell_model`, `section_view`, `export_drawing`, 3MF export, and `convert_format`
+- The package could not be installed on Linux (`pyproject.toml` named a README file that only matched on case-insensitive file systems)
 - Overhang detection was inverted; `suggest_orientation` was scoring on the wrong data
 - Geometry that reported success but was wrong: threaded holes at half depth, enclosure vents and holes that did not go through, hinge leaves that overlapped, a colour split that did not split, debossed text that cut nothing, sideways text on side faces
+- Mechanical parts: button-head, pan-head and low-profile screws, flanged nuts, washers and lapped flanges failed with their default settings
 - `estimate_print` could report more filament than the model's volume and gave unrealistic times
 - Helper functions in `create_model` code, STL imports with zero volume, splitting a model away from the origin
 
 **Improved**
 
 - `analyze_printability` measures minimum wall thickness and checks fit against the selected printer
+- `create_thread` can produce a printable rod or sleeve (`solid_body`), not just the loose thread ridge
 - List and object parameters accept native JSON values as well as JSON strings
 - `transform_model` has a `place_on_bed` operation
-- Errors in model code report the failing line
+- Errors in model code report the failing line; unavailable fastener and bearing sizes list the available ones
 - QR labels build in about a second instead of a minute
-- A test suite covers every tool except the network calls of search and publish
+- The test suite exercises every tool against real geometry, and checks the skills and docs against the server
 
-## Skills
-
-Six workflow skills in `.claude/skills/` guide Claude through common jobs. They load automatically when Claude Code is run inside this repository; copy the folders to `~/.claude/skills/` to use them everywhere.
-
-| Skill | Use it for |
-|-------|------------|
-| `design-printable-part` | Modelling a new part: write, preview, check, fix, export |
-| `design-enclosure` | Cases and project boxes for boards and electronics |
-| `design-mating-parts` | Joints, clearances, fasteners, hinges, gears |
-| `remix-existing-model` | Importing and modifying STL, 3MF, or STEP files |
-| `prepare-print` | Orientation, supports, bed fit, packing, multi-colour, estimates |
-| `publish-model` | Sharing a finished model |
-
-## Tools (38)
+## Tools (45)
 
 ### Core
 | Tool | Description |
 |------|-------------|
-| `create_model` | Execute build123d code (helper functions allowed), auto-exports STL + STEP; errors point at the failing line |
+| `create_model` | Execute build123d code, auto-exports STL + STEP; errors point at the failing line of your code |
 | `export_model` | Export to STL, STEP, or 3MF |
-| `measure_model` | Bounding box, volume, face/edge counts |
-| `analyze_printability` | Geometry validity, measured minimum wall thickness, build volume fit for the active printer, warnings for unconnected solids |
+| `measure_model` | Bounding box, volume, surface area, face/edge counts |
+| `analyze_printability` | Geometry validity, measured minimum wall thickness, build-volume fit, warnings for unconnected solids |
 | `list_models` | List all models in current session |
 | `get_model_code` | Retrieve the code used to create a model |
-| `delete_model` | Remove a model from the session, optionally with its files |
-| `set_printer` | Show or change the printer profile (build volume) used for fit checks |
+| `delete_model` | Remove a model from the session, optionally with its exported files |
+| `set_printer` | Show or change the printer profile used for build-volume checks |
 
 ### Transform & Combine
 | Tool | Description |
@@ -109,40 +130,51 @@ Six workflow skills in `.claude/skills/` guide Claude through common jobs. They 
 ### Modification
 | Tool | Description |
 |------|-------------|
-| `shell_model` | Hollow out a model with optional open faces |
-| `split_model` | Split a model along a plane or at any axis offset |
+| `shell_model` | Hollow out a model with optional open sides |
+| `split_model` | Split a model along a plane at any position |
 | `add_text` | Emboss or deboss upright text onto any side of a model |
-| `create_threaded_hole` | Add threaded or heat-set insert holes (M2–M10) in any axis direction |
-| `fillet_model` | Round all, top, bottom, vertical, or horizontal edges |
-| `chamfer_model` | Bevel all, top, bottom, vertical, or horizontal edges |
+| `create_threaded_hole` | Add tap-drill or heat-set insert holes (M2–M10) in any axis direction |
+| `fillet_model` | Round a model's edges (all, top, bottom, vertical, or horizontal) |
+| `chamfer_model` | Bevel a model's edges (all, top, bottom, vertical, or horizontal) |
 
 ### Analysis & Export
 | Tool | Description |
 |------|-------------|
-| `estimate_print` | Rough estimate of filament usage, weight, cost, and print time |
+| `estimate_print` | Rough estimate of filament usage, weight, cost, and time |
 | `analyze_overhangs` | Find overhang faces needing support material |
 | `suggest_orientation` | Rank the 6 axis-aligned print orientations |
-| `section_view` | Generate 2D cross-section as SVG |
-| `export_drawing` | Multi-view 2D technical drawing as SVG, hidden lines dashed |
 | `render_preview` | Shaded PNG preview from one or more views, returned as an image |
-| `split_model_by_color` | Split into per-filament STLs (surface slabs + rest) for multi-color printing |
+| `section_view` | Generate 2D cross-section as SVG |
+| `export_drawing` | Multi-view 2D drawing as SVG with hidden lines dashed |
+| `split_model_by_color` | Split into per-filament STLs for multi-color printing |
 
 ### Utility
 | Tool | Description |
 |------|-------------|
 | `shrinkage_compensation` | Scale model to compensate for material shrinkage |
 | `pack_models` | Arrange models on build plate for batch printing |
-| `convert_format` | Convert between STL, STEP, 3MF, BREP |
+| `convert_format` | Convert between STL, 3MF, STEP, BREP |
 
 ### Parametric Components
 | Tool | Description |
 |------|-------------|
-| `create_enclosure` | Electronics enclosure with friction-fit or screw lid (M2.5 posts), vents, cable hole |
+| `create_enclosure` | Electronics enclosure with snap/screw lid, vents, cable hole, screw posts |
 | `create_gear` | Involute spur gear (via bd_warehouse) |
 | `create_snap_fit` | Cantilever snap-fit joints |
-| `create_hinge` | Pin hinge: two leaves and a pin, with clearances |
+| `create_hinge` | Pin hinge: two leaves and a pin, modelled with clearance |
 | `create_dovetail` | Male or female dovetail joints |
-| `generate_label` | 3D-printable label with auto-fitted text and optional QR code |
+| `generate_label` | 3D-printable label with text (auto-fitted) and optional QR code |
+
+### Mechanical Parts (bd_warehouse)
+| Tool | Description |
+|------|-------------|
+| `create_thread` | ISO metric, ACME, metric trapezoidal, or plastic bottle threads; optional printable rod or sleeve |
+| `create_fastener` | Screws, nuts, washers, heat-set inserts (14 classes) |
+| `create_bearing` | Ball and roller bearing reference models (5 classes) |
+| `create_sprocket` | Chain sprockets for ANSI chains |
+| `create_flange` | ASME B16.5 pipe flanges (5 types) |
+| `create_pipe` | Pipe/tube sections |
+| `create_openbuilds_part` | V-Slot rails, C-Beam rails, lead screws |
 
 ### Community
 | Tool | Description |
@@ -157,7 +189,7 @@ Six workflow skills in `.claude/skills/` guide Claude through common jobs. They 
 | `publish_myminifactory` | Create object and upload STL to MyMiniFactory |
 | `publish_cults3d` | Create listing on Cults3D via GraphQL API |
 
-See [TOOLS.md](TOOLS.md) for parameters, examples, and response formats, or [docs/](docs/README.md) for the same reference as one page per tool.
+See [TOOLS.md](TOOLS.md) for parameters, examples, and response formats, or [docs/](docs/README.md) for the same reference as one page per tool. Credentials for the community and publishing tools are listed in [.env.example](.env.example).
 
 A few conventions hold across all tools:
 
@@ -167,42 +199,73 @@ A few conventions hold across all tools:
 
 The server sends a short usage guide to MCP clients when they connect, and marks its read-only, destructive, and publishing tools with MCP annotations so clients can treat them appropriately.
 
-## Printer Profile
+## Configuration
 
-Build-volume checks default to the Bambu Lab X1C (256 x 256 x 256 mm). To use another printer, set the `THREEDP_PRINTER` environment variable to a preset (`bambu_x1c`, `bambu_p1s`, `bambu_a1`, `bambu_a1_mini`, `prusa_mk4`, `prusa_mini`, `ender3`, `voron_2.4_350`), or call the `set_printer` tool during a session — it also accepts a custom `[x, y, z]` build volume.
-
-## Requirements
-
-- Python 3.11+
-- macOS (tested on Apple Silicon) or Windows 11
-- Claude Code CLI
-- Python dependencies are listed in `requirements.txt` with capped version ranges, so a new major release of `mcp` or `build123d` cannot break an install
+| Environment variable | Purpose |
+|----------------------|---------|
+| `THREEDP_PRINTER` | Printer preset for build-volume checks: `bambu_x1c` (default), `bambu_p1s`, `bambu_a1`, `bambu_a1_mini`, `prusa_mk4`, `prusa_mini`, `ender3`, `voron_2.4_350`. The `set_printer` tool changes it during a session and also accepts a custom `[x, y, z]` volume. |
+| `THREEDP_OUTPUT_DIR` | Where generated files are written. Defaults to `outputs/` in the repository. |
 
 ## Development
 
 ```bash
-pip install -r requirements-dev.txt
-python -m pytest tests
+make install          # Install dependencies
+make test             # Run the test suite
+make lint             # Check code style
+make format           # Auto-format code
+make verify           # Lint + test
+make docs             # Regenerate docs/ from TOOLS.md
+make run              # Start the MCP server
+make clean            # Remove build artifacts
 ```
 
-`tests/test_tools.py` runs every tool except the network calls of the search and publish tools, which need credentials. `tests/test_skills.py` checks the skills in `.claude/skills/` against the server.
+The tests run every tool against real build123d geometry, except the network calls of the search and publish tools, which need credentials and are tested with mocks. `tests/test_skills.py` runs the examples in `skills/` against the server and checks that `TOOLS.md`, `docs/`, and the version numbers agree with the code.
 
-`TOOLS.md` is the source for the tool documentation. The per-tool pages under [`docs/`](docs/README.md) are generated from it; after editing `TOOLS.md`, run `python scripts/build_docs.py`. The tests fail if the two are out of step.
+`TOOLS.md` is the source for the tool documentation. The per-tool pages under `docs/` are generated from it; after editing `TOOLS.md`, run `make docs`.
+
+## Requirements
+
+- Python 3.11+
+- [uv](https://docs.astral.sh/uv/) package manager (or pip, via `setup.sh`)
+- macOS, Linux, or Windows 11
+- Claude Code CLI
+- Python dependencies are listed in `pyproject.toml` with capped version ranges, so a new major release of `mcp` or `build123d` cannot break an install
+
+## Project Structure
+
+```
+src/threedp_mcp/
+├── server.py       # Thin entrypoint — MCPServer init + tool registration
+├── constants.py    # Materials, ISO threads, printer profiles, views, client instructions
+├── helpers.py      # Model store, code execution, export/import, analysis and rendering helpers
+└── tools/
+    ├── core.py         # create, export, measure, analyze, set_printer, list, get_code, delete
+    ├── transform.py    # transform, combine, import
+    ├── modification.py # shell, split, add_text, threaded_hole, fillet, chamfer
+    ├── analysis.py     # estimate, overhangs, orientation, preview, section, drawing, color_split
+    ├── utility.py      # shrinkage, pack, convert
+    ├── components.py   # enclosure, gear, snap_fit, hinge, dovetail, label
+    ├── mechanical.py   # threads, fasteners, bearings, sprockets, flanges, pipes, openbuilds
+    ├── community.py    # search_models
+    └── publishing.py   # github, thingiverse, myminifactory, cults3d
+skills/                 # Plugin skills
+tests/                  # Test suite
+scripts/build_docs.py   # Generates docs/ from TOOLS.md
+```
 
 ## Uninstall
 
-### macOS
+### Plugin
+
+```
+/plugin uninstall 3dp-mcp-server@3dp-tools
+```
+
+### Manual Install
 
 ```bash
 claude mcp remove 3dp-mcp-server -s user
 rm -rf 3dp-mcp-server
-```
-
-### Windows
-
-```powershell
-claude mcp remove 3dp-mcp-server -s user
-Remove-Item -Recurse -Force 3dp-mcp-server
 ```
 
 ## License
