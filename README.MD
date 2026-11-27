@@ -2,7 +2,7 @@
 
 MCP server that gives Claude the ability to create 3D-printable CAD models using build123d. Outputs STL, STEP, and 3MF files ready for slicing in Bambu Studio, OrcaSlicer, or PrusaSlicer.
 
-**Version 2.0.0** — see [What's new in 2.0](#whats-new-in-20), including two breaking changes.
+**Version 2.0.0** — see [What's new in 2.0](#whats-new-in-20), including two breaking changes. Release history is in [CHANGELOG.md](CHANGELOG.md).
 
 With it, Claude can:
 
