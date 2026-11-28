@@ -1,8 +1,10 @@
+<!-- Generated from TOOLS.md by scripts/build_docs.py. Do not edit by hand. -->
+
 # `suggest_orientation`
 
 **Category:** Analysis & Export
 
-Automatically evaluate multiple print orientations and recommend the best ones. Tests 16 orientations (90-degree increments on X and Y axes) and scores each by overhang area, bed contact area, and build height.
+Automatically evaluate print orientations and rank them. Tests the 6 axis-aligned orientations (each side of the bounding box on the bed) and scores each by overhang area, bed contact area, and build height. **Lower score is better.**
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
@@ -23,16 +25,21 @@ Automatically evaluate multiple print orientations and recommend the best ones. 
 
 ```json
 {
-  "candidates": [
-    { "rank": 1, "rotation": [0, 0, 0], "score": 0.92, "overhang_area_mm2": 12.0, "bed_contact_mm2": 800.0, "height_mm": 15.0 },
-    { "rank": 2, "rotation": [90, 0, 0], "score": 0.85, "overhang_area_mm2": 45.0, "bed_contact_mm2": 600.0, "height_mm": 20.0 },
-    { "rank": 3, "rotation": [0, 90, 0], "score": 0.78, "overhang_area_mm2": 60.0, "bed_contact_mm2": 400.0, "height_mm": 40.0 }
+  "success": true,
+  "name": "bracket",
+  "best": { "rotation": [180, 0, 0], "overhang_area": 0.0, "bed_contact_area": 1200.0, "height_mm": 25.0, "score": -2387.5 },
+  "top_candidates": [
+    { "rotation": [180, 0, 0], "overhang_area": 0.0, "bed_contact_area": 1200.0, "height_mm": 25.0, "score": -2387.5 },
+    { "rotation": [90, 0, 0], "overhang_area": 0.0, "bed_contact_area": 600.0, "height_mm": 20.0, "score": -1190.0 },
+    { "rotation": [0, 0, 0], "overhang_area": 800.0, "bed_contact_area": 400.0, "height_mm": 25.0, "score": 12.5 }
   ]
 }
 ```
 
 **Tips:**
-- After choosing an orientation, apply it with `transform_model` using the suggested `rotation` values.
+- After choosing an orientation, apply it with `transform_model`: `[{"rotate": <rotation>}, {"place_on_bed": true}]`.
+- `top_candidates` contains all 6 orientations, best first (shortened above). Score = overhang area - 2 x bed contact area + 0.5 x height.
+- Only axis-aligned orientations are tested; a part that prints best tilted will not be found.
 - Lower overhang area and greater bed contact generally mean better print quality and less wasted support material.
 
 ---

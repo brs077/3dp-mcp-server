@@ -2,14 +2,20 @@
 
 import os
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 
+from threedp_mcp import __version__
+from threedp_mcp.constants import INSTRUCTIONS
+from threedp_mcp.helpers import ModelStore
 from threedp_mcp.tools import register_all_tools
 
-mcp = FastMCP("3dp-mcp-server")
-_models: dict[str, dict] = {}
+mcp = MCPServer("3dp-mcp-server", version=__version__, instructions=INSTRUCTIONS)
+_models: dict[str, dict] = ModelStore()
 
-OUTPUT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "outputs")
+# Generated files go to <repo>/outputs unless THREEDP_OUTPUT_DIR says otherwise.
+OUTPUT_DIR = os.environ.get("THREEDP_OUTPUT_DIR") or os.path.abspath(
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "outputs")
+)
 os.makedirs(OUTPUT_DIR, exist_ok=True)
 
 # Register all tools at import time
@@ -18,7 +24,7 @@ register_all_tools(mcp, _models, OUTPUT_DIR)
 
 def main():
     """Run the MCP server."""
-    mcp.run()
+    mcp.run(transport="stdio")
 
 
 if __name__ == "__main__":

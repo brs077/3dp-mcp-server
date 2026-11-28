@@ -1,15 +1,18 @@
 [project]
 name = "threedp-mcp"
-version = "1.1.0"
+version = "2.0.0"
 description = "MCP server for 3D-printable CAD modeling with build123d"
-readme = "README.md"
+readme = "README.MD"
 license = {text = "CC-BY-NC-ND-4.0"}
 requires-python = ">=3.11"
+# Upper bounds are deliberate: mcp 2.0 and recent build123d releases renamed or removed
+# APIs this server uses. Raise a cap only after the test suite passes against it.
 dependencies = [
-    "build123d>=0.7",
-    "mcp[cli]>=1.0",
-    "bd_warehouse>=0.1",
-    "qrcode>=7.0",
+    "build123d>=0.13,<0.14",
+    "mcp[cli]>=2.0,<3",
+    "bd_warehouse>=0.4,<0.5",
+    "qrcode>=7.0,<9",
+    "numpy>=1.26",
 ]
 
 [project.scripts]

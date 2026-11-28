@@ -1,8 +1,10 @@
+<!-- Generated from TOOLS.md by scripts/build_docs.py. Do not edit by hand. -->
+
 # `create_gear`
 
 **Category:** Parametric Components
 
-Generate a spur gear using the bd_warehouse library.
+Generate an involute spur gear using the bd_warehouse library. The `bd_warehouse` package is required; without it the tool returns an error (there is no fallback geometry).
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
@@ -33,17 +35,24 @@ Generate a spur gear using the bd_warehouse library.
 
 ```json
 {
+  "success": true,
   "name": "drive_gear",
-  "pitch_diameter_mm": 36.0,
-  "outer_diameter_mm": 39.0,
   "module": 1.5,
-  "teeth": 24
+  "teeth": 24,
+  "pressure_angle": 20,
+  "pitch_diameter": 36.0,
+  "outer_diameter": 39.0,
+  "thickness": 8.0,
+  "bore": 5.0,
+  "bbox": { "min": [-19.5, -19.5, -4.0], "max": [19.5, 19.5, 4.0], "size": [39.0, 39.0, 8.0] },
+  "volume": 7650.3
 }
 ```
 
 **Tips:**
 - Two meshing gears must share the same module and pressure angle.
 - Pitch diameter = module x teeth. Use this to calculate center-to-center distance between mating gears.
+- The gear is centred on the origin with its axis along Z, so it spans Z = +/- thickness/2. Use `transform_model` with `{"place_on_bed": true}` before exporting.
 
 ---
 

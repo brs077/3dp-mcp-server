@@ -1,6 +1,8 @@
+<!-- Generated from TOOLS.md by scripts/build_docs.py. Do not edit by hand. -->
+
 # `export_model`
 
-**Category:** Core
+**Category:** Core Tools
 
 Export a previously created model to a specific file format.
 
@@ -25,9 +27,8 @@ Export a previously created model to a specific file format.
 
 ```json
 {
-  "file": "/path/to/outputs/bracket.step",
-  "format": "step",
-  "size_bytes": 28410
+  "success": true,
+  "path": "/path/to/outputs/bracket/bracket.step"
 }
 ```
 

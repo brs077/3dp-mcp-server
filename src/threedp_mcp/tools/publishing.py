@@ -3,19 +3,26 @@
 import json
 import os
 import traceback
-import urllib.request
 
-from threedp_mcp.helpers import ensure_exported
+from threedp_mcp.constants import (
+    PUBLISH,
+)
+from threedp_mcp.helpers import (
+    as_list,
+    ensure_exported,
+)
 
 
 def register(mcp, models: dict, output_dir: str):
-    @mcp.tool()
+    """Register publishing tools with the MCP server."""
+
+    @mcp.tool(annotations=PUBLISH)
     def publish_github_release(
         name: str,
         repo: str,
         tag: str,
         description: str = "",
-        formats: str = '["stl", "step"]',
+        formats: str | list[str] = '["stl", "step"]',
         draft: bool = False,
     ) -> str:
         """Publish a model to GitHub Releases.
@@ -28,14 +35,25 @@ def register(mcp, models: dict, output_dir: str):
             repo: GitHub repo in "owner/repo" format (e.g. "brs077/my-models")
             tag: Release tag (e.g. "v1.0.0" or "box-v1")
             description: Release description/notes
-            formats: JSON list of formats to upload (default: ["stl", "step"])
+            formats: List of formats to upload: stl, step, 3mf (default: ["stl", "step"])
             draft: If True, create as draft release
         """
         try:
             import shutil
             import subprocess
 
-            fmt_list = json.loads(formats) if isinstance(formats, str) else formats
+            fmt_list = as_list(formats)
+
+            # Check that there is a way to publish before exporting anything
+            if not shutil.which("gh") and not os.environ.get("GITHUB_TOKEN", ""):
+                return json.dumps(
+                    {
+                        "success": False,
+                        "error": "Neither `gh` CLI nor GITHUB_TOKEN environment variable found. "
+                        "Install gh (https://cli.github.com) or set GITHUB_TOKEN.",
+                    },
+                    indent=2,
+                )
 
             # Export files
             files = []
@@ -88,17 +106,9 @@ def register(mcp, models: dict, output_dir: str):
 
             # Fallback: GitHub REST API with GITHUB_TOKEN
             token = os.environ.get("GITHUB_TOKEN", "")
-            if not token:
-                return json.dumps(
-                    {
-                        "success": False,
-                        "error": "Neither `gh` CLI nor GITHUB_TOKEN environment variable found. "
-                        "Install gh (https://cli.github.com) or set GITHUB_TOKEN.",
-                    },
-                    indent=2,
-                )
 
             import urllib.parse
+            import urllib.request
 
             # Create release
             release_data = json.dumps(
@@ -164,12 +174,12 @@ def register(mcp, models: dict, output_dir: str):
         except Exception as e:
             return json.dumps({"success": False, "error": str(e), "traceback": traceback.format_exc()}, indent=2)
 
-    @mcp.tool()
+    @mcp.tool(annotations=PUBLISH)
     def publish_thingiverse(
         name: str,
         title: str,
         description: str = "",
-        tags: str = '["3dprinting"]',
+        tags: str | list[str] = '["3dprinting"]',
         category: str = "3D Printing",
         is_wip: bool = True,
     ) -> str:
@@ -184,11 +194,13 @@ def register(mcp, models: dict, output_dir: str):
             name: Model name (must exist in current session)
             title: Thing title on Thingiverse
             description: Thing description (supports markdown)
-            tags: JSON list of tags (e.g. '["box", "organizer"]')
+            tags: List of tags, e.g. ["box", "organizer"]
             category: Thingiverse category name
             is_wip: If True, publish as work-in-progress (default: True for safety)
         """
         try:
+            import urllib.request
+
             token = os.environ.get("THINGIVERSE_TOKEN", "")
             if not token:
                 return json.dumps(
@@ -202,7 +214,7 @@ def register(mcp, models: dict, output_dir: str):
                 )
 
             stl_path = ensure_exported(name, models, output_dir, "stl")
-            tag_list = json.loads(tags) if isinstance(tags, str) else tags
+            tag_list = as_list(tags)
 
             # Step 1: Create the Thing
             thing_data = json.dumps(
@@ -313,12 +325,12 @@ def register(mcp, models: dict, output_dir: str):
         except Exception as e:
             return json.dumps({"success": False, "error": str(e), "traceback": traceback.format_exc()}, indent=2)
 
-    @mcp.tool()
+    @mcp.tool(annotations=PUBLISH)
     def publish_myminifactory(
         name: str,
         title: str,
         description: str = "",
-        tags: str = '["3dprinting"]',
+        tags: str | list[str] = '["3dprinting"]',
         category_id: int = 0,
     ) -> str:
         """Publish a model to MyMiniFactory.
@@ -332,10 +344,12 @@ def register(mcp, models: dict, output_dir: str):
             name: Model name (must exist in current session)
             title: Object title on MyMiniFactory
             description: Object description
-            tags: JSON list of tags
+            tags: List of tags
             category_id: MyMiniFactory category ID (0 = uncategorized)
         """
         try:
+            import urllib.request
+
             token = os.environ.get("MYMINIFACTORY_TOKEN", "")
             if not token:
                 return json.dumps(
@@ -348,7 +362,7 @@ def register(mcp, models: dict, output_dir: str):
                 )
 
             stl_path = ensure_exported(name, models, output_dir, "stl")
-            tag_list = json.loads(tags) if isinstance(tags, str) else tags
+            tag_list = as_list(tags)
 
             # Step 1: Create the object
             object_data = json.dumps(
@@ -400,7 +414,7 @@ def register(mcp, models: dict, output_dir: str):
                 method="POST",
             )
             with urllib.request.urlopen(req, timeout=120) as resp:
-                json.loads(resp.read().decode())
+                resp.read()
 
             object_url = obj.get("url", f"https://www.myminifactory.com/object/3d-print-{object_id}")
             return json.dumps(
@@ -419,12 +433,12 @@ def register(mcp, models: dict, output_dir: str):
         except Exception as e:
             return json.dumps({"success": False, "error": str(e), "traceback": traceback.format_exc()}, indent=2)
 
-    @mcp.tool()
+    @mcp.tool(annotations=PUBLISH)
     def publish_cults3d(
         name: str,
         title: str,
         description: str = "",
-        tags: str = '["3dprinting"]',
+        tags: str | list[str] = '["3dprinting"]',
         license: str = "creative_commons_attribution",
         free: bool = True,
         price_cents: int = 0,
@@ -442,13 +456,14 @@ def register(mcp, models: dict, output_dir: str):
             name: Model name (must exist in current session)
             title: Creation title on Cults3D
             description: Creation description (HTML allowed)
-            tags: JSON list of tags
+            tags: List of tags
             license: License type (e.g. "creative_commons_attribution")
             free: If True, publish as free model
             price_cents: Price in cents (only used if free=False)
         """
         try:
             import base64
+            import urllib.request
 
             api_key = os.environ.get("CULTS3D_API_KEY", "")
             if not api_key:
@@ -462,24 +477,24 @@ def register(mcp, models: dict, output_dir: str):
                 )
 
             stl_path = ensure_exported(name, models, output_dir, "stl")
-            tag_list = json.loads(tags) if isinstance(tags, str) else tags
+            tag_list = as_list(tags)
 
             # Cults3D uses GraphQL with Basic Auth (api_key as username, empty password)
             auth_str = base64.b64encode(f"{api_key}:".encode()).decode()
 
             # GraphQL mutation to create a creation
             query = """
-        mutation CreateCreation($input: CreationInput!) {
-            createCreation(input: $input) {
-                creation {
-                    id
-                    slug
-                    url
+            mutation CreateCreation($input: CreationInput!) {
+                createCreation(input: $input) {
+                    creation {
+                        id
+                        slug
+                        url
+                    }
+                    errors
                 }
-                errors
             }
-        }
-        """
+            """
 
             variables = {
                 "input": {
@@ -507,9 +522,9 @@ def register(mcp, models: dict, output_dir: str):
             with urllib.request.urlopen(req, timeout=30) as resp:
                 result = json.loads(resp.read().decode())
 
-            creation_data = result.get("data", {}).get("createCreation", {})
-            errors = creation_data.get("errors", [])
-            creation = creation_data.get("creation", {})
+            creation_data = (result.get("data") or {}).get("createCreation") or {}
+            errors = creation_data.get("errors") or result.get("errors") or []
+            creation = creation_data.get("creation") or {}
 
             if errors:
                 return json.dumps({"success": False, "errors": errors}, indent=2)

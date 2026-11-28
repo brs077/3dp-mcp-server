@@ -1,40 +1,32 @@
-# publish_thingiverse
+<!-- Generated from TOOLS.md by scripts/build_docs.py. Do not edit by hand. -->
+
+# `publish_thingiverse`
+
+**Category:** Publishing
 
 Create a Thing on Thingiverse and upload the STL file.
-
-## Parameters
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
 | `name` | string | Yes | — | Model name (must exist in current session) |
 | `title` | string | Yes | — | Thing title on Thingiverse |
 | `description` | string | No | `""` | Thing description (supports markdown) |
-| `tags` | string | No | `'["3dprinting"]'` | JSON list of tags |
+| `tags` | list | No | `["3dprinting"]` | List of tags |
 | `category` | string | No | `"3D Printing"` | Thingiverse category name |
-| `is_wip` | bool | No | `true` | Publish as work-in-progress (safe default) |
+| `is_wip` | bool | No | `true` | Publish as work-in-progress |
 
-## Authentication
+**Authentication:** Requires `THINGIVERSE_TOKEN` environment variable (OAuth access token from https://www.thingiverse.com/developers).
 
-Requires `THINGIVERSE_TOKEN` environment variable — an OAuth access token.
-
-1. Create an app at https://www.thingiverse.com/developers
-2. Complete the OAuth flow to get an access token
-3. Set: `export THINGIVERSE_TOKEN="your_token_here"`
-
-## Example
-
+**Example:**
 ```
 publish_thingiverse(
     name="organizer",
     title="Desk Organizer with Pen Holder",
-    description="A compact desk organizer with slots for pens and a phone stand.",
-    tags='["organizer", "desk", "office"]',
-    is_wip=true
+    tags='["organizer", "desk", "office"]'
 )
 ```
 
-## Response
-
+**Response:**
 ```json
 {
   "success": true,
@@ -46,3 +38,7 @@ publish_thingiverse(
   "note": "Published as WIP. Edit on Thingiverse to add images and finalize."
 }
 ```
+
+---
+
+[Back to Tool Index](../README.md)

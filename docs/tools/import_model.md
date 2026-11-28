@@ -1,13 +1,15 @@
+<!-- Generated from TOOLS.md by scripts/build_docs.py. Do not edit by hand. -->
+
 # `import_model`
 
 **Category:** Transform & Combine
 
-Import an external 3D model file into the server session.
+Import an external 3D model file into the server session. Supports STL, 3MF, STEP and BREP. Closed meshes (STL/3MF) are imported as solids, so volume, print estimates and boolean operations work on them.
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `name` | string | *required* | Name to assign to the imported model |
-| `file_path` | string | *required* | Absolute path to the file (`.stl`, `.step`, or `.stp`) |
+| `file_path` | string | *required* | Absolute path to the file (`.stl`, `.3mf`, `.step`, `.stp`, or `.brep`) |
 
 **Example usage:**
 
@@ -25,11 +27,16 @@ Import an external 3D model file into the server session.
 
 ```json
 {
+  "success": true,
   "name": "housing",
-  "bbox": { "x": 80.0, "y": 60.0, "z": 35.0 },
-  "volume_mm3": 52400.00
+  "file": "/Users/bryan/models/housing.step",
+  "bbox": { "min": [-40.0, -30.0, 0.0], "max": [40.0, 30.0, 35.0], "size": [80.0, 60.0, 35.0] },
+  "volume": 52400.0
 }
 ```
+
+**Tips:**
+- A path that does not exist returns `{"success": false, "error": "File not found: <path>"}`.
 
 ---
 

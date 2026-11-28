@@ -1,6 +1,8 @@
+<!-- Generated from TOOLS.md by scripts/build_docs.py. Do not edit by hand. -->
+
 # `measure_model`
 
-**Category:** Core
+**Category:** Core Tools
 
 Return precise measurements for a model including bounding box, volume, surface area, and topology counts.
 
@@ -23,11 +25,12 @@ Return precise measurements for a model including bounding box, volume, surface 
 
 ```json
 {
-  "bbox": { "x": 40.0, "y": 20.0, "z": 15.0 },
-  "volume_mm3": 4502.65,
-  "surface_area_mm2": 3120.50,
-  "face_count": 12,
-  "edge_count": 24
+  "name": "bracket",
+  "bbox": { "min": [-20.0, -10.0, -2.5], "max": [20.0, 10.0, 7.5], "size": [40.0, 20.0, 10.0] },
+  "volume_mm3": 4251.327,
+  "area_mm2": 2525.664,
+  "faces": 8,
+  "edges": 15
 }
 ```
 

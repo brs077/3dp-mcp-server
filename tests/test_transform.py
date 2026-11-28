@@ -161,20 +161,16 @@ class TestImportModel:
         assert ".obj" in result["error"]
 
     def test_stl_import_creates_model(self, mock_models, tmp_path):
+        from build123d import Box, export_stl
+
         stl_file = tmp_path / "test.stl"
-        stl_file.write_text("fake stl content")
+        export_stl(Box(10, 10, 10), str(stl_file))
 
-        imported_shape = MagicMock()
-        imported_shape.bounding_box.return_value = MagicMock(
-            min=MagicMock(X=0, Y=0, Z=0),
-            max=MagicMock(X=10, Y=10, Z=10),
-        )
-        imported_shape.volume = 1000.0
-
-        with patch.dict("sys.modules", {"build123d": MagicMock(import_stl=MagicMock(return_value=imported_shape))}):
-            tools = make_mcp_and_tools(mock_models)
-            result = json.loads(tools["import_model"]("imported", str(stl_file)))
+        tools = make_mcp_and_tools(mock_models)
+        result = json.loads(tools["import_model"]("imported", str(stl_file)))
 
         assert result["success"] is True
         assert result["name"] == "imported"
         assert "imported" in mock_models
+        # A closed mesh is imported as a solid, so its volume is real
+        assert result["volume"] == 1000

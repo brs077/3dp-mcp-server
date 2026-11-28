@@ -1,6 +1,8 @@
+<!-- Generated from TOOLS.md by scripts/build_docs.py. Do not edit by hand. -->
+
 # `get_model_code`
 
-**Category:** Core
+**Category:** Core Tools
 
 Retrieve the build123d source code that was used to create a model.
 

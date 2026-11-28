@@ -14,7 +14,7 @@ class MockMCP:
     def __init__(self):
         self.tools = {}
 
-    def tool(self):
+    def tool(self, **kwargs):
         """Decorator that captures the registered function by name."""
 
         def decorator(fn):
@@ -106,12 +106,14 @@ class TestCreateModel:
         models = {}
         register(mcp, models, tmp_output_dir)
 
-        with patch("threedp_mcp.tools.core.run_build123d_code", side_effect=ValueError("bad code")):
-            result = json.loads(mcp.tools["create_model"]("bad", "not valid"))
+        result = json.loads(mcp.tools["create_model"]("bad", "x = 1\nraise ValueError('bad code')"))
 
         assert result["success"] is False
         assert "bad code" in result["error"]
-        assert "traceback" in result
+        # Errors in the submitted code point at the failing line instead of a server traceback.
+        assert result["line"] == 2
+        assert result["code_line"] == "raise ValueError('bad code')"
+        assert "bad" not in models
 
 
 class TestExportModel:
@@ -186,4 +188,5 @@ class TestAnalyzePrintability:
         register(mcp, models, tmp_output_dir)
         result = json.loads(mcp.tools["analyze_printability"]("bigbox"))
         assert result["verdict"] == "REVIEW NEEDED"
-        assert any("300mm" in issue for issue in result["issues"])
+        assert result["checks"]["fits_build_volume"] is False
+        assert any("Does not fit" in issue for issue in result["issues"])

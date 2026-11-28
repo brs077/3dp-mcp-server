@@ -1,3 +1,5 @@
+<!-- Generated from TOOLS.md by scripts/build_docs.py. Do not edit by hand. -->
+
 # `section_view`
 
 **Category:** Analysis & Export
@@ -29,15 +31,21 @@ Generate a 2D cross-section of a model at a given plane, exported as an SVG file
 
 ```json
 {
+  "success": true,
   "name": "housing_section",
-  "file": "/path/to/outputs/housing_section.svg",
+  "source": "housing",
   "plane": "XZ",
-  "offset_mm": 15.0
+  "offset": 15.0,
+  "svg_path": "/path/to/outputs/housing_section/housing_section.svg",
+  "area_mm2": 412.0,
+  "bbox": { "min": [-40.0, 15.0, 0.0], "max": [40.0, 15.0, 35.0], "size": [80.0, 0.0, 35.0] }
 }
 ```
 
 **Tips:**
-- Useful for inspecting internal features like wall thickness, infill patterns, or cavity geometry.
+- Useful for inspecting internal features like wall thickness or cavity geometry. `area_mm2` is the cut material area.
+- If the plane misses the model the tool returns an error instead of an empty SVG.
+- The section is also stored as a (flat) model under `name`.
 - Open the SVG in a browser or vector editor for precise measurement.
 
 ---

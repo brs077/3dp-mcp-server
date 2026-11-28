@@ -1,8 +1,10 @@
-# publish_github_release
+<!-- Generated from TOOLS.md by scripts/build_docs.py. Do not edit by hand. -->
+
+# `publish_github_release`
+
+**Category:** Publishing
 
 Upload model files to GitHub Releases as release assets.
-
-## Parameters
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
@@ -10,29 +12,22 @@ Upload model files to GitHub Releases as release assets.
 | `repo` | string | Yes | — | GitHub repo in `owner/repo` format |
 | `tag` | string | Yes | — | Release tag (e.g. `v1.0.0`) |
 | `description` | string | No | `""` | Release description/notes |
-| `formats` | string | No | `'["stl", "step"]'` | JSON list of formats to upload |
+| `formats` | list | No | `["stl", "step"]` | Formats to upload: `stl`, `step`, `3mf` |
 | `draft` | bool | No | `false` | Create as draft release |
 
-## Authentication
+**Authentication:** Uses `gh` CLI (preferred) or `GITHUB_TOKEN` environment variable.
 
-Uses one of two methods (checked in order):
-
-1. **`gh` CLI** (preferred) — Install from https://cli.github.com and run `gh auth login`
-2. **`GITHUB_TOKEN`** environment variable — Personal access token with `repo` scope
-
-## Example
-
+**Example:**
 ```
 publish_github_release(
     name="bracket",
     repo="brs077/my-models",
     tag="bracket-v1.0",
-    description="Wall-mount bracket, 3mm thick, M4 mounting holes"
+    description="Wall-mount bracket, 3mm thick"
 )
 ```
 
-## Response
-
+**Response:**
 ```json
 {
   "success": true,
@@ -43,3 +38,7 @@ publish_github_release(
   "files_uploaded": ["bracket.stl", "bracket.step"]
 }
 ```
+
+---
+
+[Back to Tool Index](../README.md)

@@ -56,20 +56,25 @@ class TestSelectFace:
 
 class TestComputeOverhangs:
     def test_no_overhangs_on_flat_faces(self):
-        from tests.conftest import FakeFace
+        from build123d import Box, Pos
 
-        shape = MagicMock()
-        shape.faces.return_value = [FakeFace(area=100.0, normal_z=1.0)]
-        result = compute_overhangs(shape)
-        assert result["overhang_face_count"] == 0
+        result = compute_overhangs(Pos(0, 0, 5) * Box(20, 20, 10))
+        assert result["total_faces"] == 6
+        assert result["overhang_face_count"] == 0  # the bottom rests on the bed
 
     def test_detects_downward_overhang(self):
-        from tests.conftest import FakeFace
+        from build123d import Box, Pos
 
-        shape = MagicMock()
-        shape.faces.return_value = [FakeFace(area=50.0, normal_z=-0.1)]
-        result = compute_overhangs(shape, max_angle_deg=45.0)
-        assert result["overhang_face_count"] == 1
+        tee = Pos(0, 0, 10) * Box(20, 20, 20) + Pos(0, 0, 22.5) * Box(60, 20, 5)
+        result = compute_overhangs(tee, max_angle_deg=45.0)
+        assert result["overhang_face_count"] == 2  # the underside of each arm
+        assert result["overhang_area"] == pytest.approx(800)
+
+    def test_near_vertical_wall_is_not_an_overhang(self):
+        from build123d import Rectangle, extrude
+
+        flared = extrude(Rectangle(20, 20), amount=20, taper=-5)
+        assert compute_overhangs(flared, max_angle_deg=45.0)["overhang_face_count"] == 0
 
 
 class TestEnsureExported:
@@ -81,9 +86,20 @@ class TestEnsureExported:
         with pytest.raises(ValueError, match="Unsupported format"):
             ensure_exported("test_box", mock_models, tmp_output_dir, fmt="obj")
 
-    def test_returns_existing_file(self, mock_models, tmp_output_dir):
-        path = os.path.join(tmp_output_dir, "test_box.stl")
+    def test_exports_into_the_model_directory(self, tmp_output_dir):
+        from build123d import Box
+
+        models = {"cube": {"shape": Box(10, 10, 10)}}
+        path = ensure_exported("cube", models, tmp_output_dir, fmt="stl")
+        assert path == os.path.join(tmp_output_dir, "cube", "cube.stl")
+        assert os.path.getsize(path) > 0
+
+    def test_re_exports_so_the_file_matches_the_model(self, tmp_output_dir):
+        from build123d import Box
+
+        models = {"cube": {"shape": Box(10, 10, 10)}}
+        path = ensure_exported("cube", models, tmp_output_dir, fmt="stl")
         with open(path, "w") as f:
-            f.write("fake stl")
-        result = ensure_exported("test_box", mock_models, tmp_output_dir, fmt="stl")
-        assert result == path
+            f.write("stale")
+        ensure_exported("cube", models, tmp_output_dir, fmt="stl")
+        assert os.path.getsize(path) > len("stale")

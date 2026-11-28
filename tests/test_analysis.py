@@ -13,7 +13,7 @@ class FakeMCP:
     def __init__(self):
         self._tools = {}
 
-    def tool(self):
+    def tool(self, **kwargs):
         def decorator(fn):
             self._tools[fn.__name__] = fn
             return fn

@@ -36,9 +36,7 @@ class TestIsoThreadTable:
 
     def test_insert_larger_than_tap(self):
         for size, dims in ISO_THREAD_TABLE.items():
-            assert dims["insert_drill"] > dims["tap_drill"], (
-                f"{size}: insert_drill should be larger than tap_drill"
-            )
+            assert dims["insert_drill"] > dims["tap_drill"], f"{size}: insert_drill should be larger than tap_drill"
 
     def test_m3_is_present(self):
         assert "M3" in ISO_THREAD_TABLE

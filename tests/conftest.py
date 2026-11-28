@@ -1,5 +1,7 @@
 """Shared test fixtures."""
 
+import json
+
 import pytest
 
 
@@ -96,3 +98,40 @@ def mock_env(monkeypatch):
                 monkeypatch.setenv(key, value)
 
     return _set
+
+
+# ── real-geometry fixtures (tests/test_tools.py, tests/test_skills.py) ───────
+
+
+@pytest.fixture(autouse=True)
+def fresh_tools(tmp_path, request):
+    """Give every test an empty model store, its own output directory and the default printer."""
+    from tests.toolbox import s
+    from threedp_mcp.constants import ACTIVE_PRINTER, PRINTER_PROFILES
+
+    s.reset(str(tmp_path / "toolbox_outputs"))
+    (tmp_path / "toolbox_outputs").mkdir()
+    ACTIVE_PRINTER.clear()
+    ACTIVE_PRINTER.update(PRINTER_PROFILES["bambu_x1c"])
+    yield
+    ACTIVE_PRINTER.clear()
+    ACTIVE_PRINTER.update(PRINTER_PROFILES["bambu_x1c"])
+
+
+@pytest.fixture
+def call():
+    """Call a tool and return its JSON result as a dict."""
+
+    def _call(fn, *args, **kwargs):
+        return json.loads(fn(*args, **kwargs))
+
+    return _call
+
+
+@pytest.fixture
+def box(call):
+    """A 40 x 30 x 20 mm box centred on the origin, named "box"."""
+    from tests.toolbox import s
+
+    assert call(s.create_model, "box", "result = Box(40, 30, 20)")["success"]
+    return "box"

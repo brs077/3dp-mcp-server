@@ -11,7 +11,7 @@ def make_mcp_and_tools(models, output_dir="outputs"):
     tools = {}
 
     class FakeMcp:
-        def tool(self):
+        def tool(self, **kwargs):
             def decorator(fn):
                 tools[fn.__name__] = fn
                 return fn
@@ -30,21 +30,19 @@ class TestShellModel:
         assert result["success"] is False
         assert "missing" in result["error"]
 
-    def test_calls_shell_on_shape(self, mock_models):
-        shape = mock_models["test_box"]["shape"]
-        shelled = MagicMock()
-        shelled.bounding_box.return_value = shape.bounding_box()
-        shelled.volume = 1000.0
-        shape.shell = MagicMock(return_value=shelled)
+    def test_shells_a_real_box(self):
+        from build123d import Box
 
-        tools = make_mcp_and_tools(mock_models)
-        result = json.loads(tools["shell_model"](name="out", source_name="test_box", thickness=2.0))
+        from threedp_mcp.helpers import shape_to_model_entry
+
+        models = {"box": shape_to_model_entry(Box(40, 30, 20))}
+        tools = make_mcp_and_tools(models)
+        result = json.loads(tools["shell_model"](name="out", source_name="box", thickness=2.0))
 
         assert result["success"] is True
         assert result["name"] == "out"
         assert result["thickness_mm"] == 2.0
-        shape.shell.assert_called_once()
-        assert "out" in mock_models
+        assert result["volume"] == 40 * 30 * 20 - 36 * 26 * 16
 
 
 class TestSplitModel:
@@ -60,29 +58,18 @@ class TestSplitModel:
         assert result["success"] is False
         assert "Unknown plane" in result["error"]
 
-    def test_valid_plane_both(self, mock_models):
-        from tests.conftest import FakeShape
+    def test_valid_plane_both(self):
+        from build123d import Box
 
-        shape = mock_models["test_box"]["shape"]
+        from threedp_mcp.helpers import shape_to_model_entry
 
-        half_shape = FakeShape(volume=3000.0)
-
-        # The split_model function creates Box objects from build123d and does shape & box.
-        # Patch build123d.Box so it returns a MagicMock that FakeShape can operate with.
-        fake_box = MagicMock()
-        shape.__and__ = MagicMock(return_value=half_shape)
-        fake_box.__rand__ = MagicMock(return_value=half_shape)
-
-        with (
-            patch("build123d.Box", return_value=fake_box),
-            patch("build123d.Pos", return_value=MagicMock(__mul__=MagicMock(return_value=fake_box))),
-        ):
-            tools = make_mcp_and_tools(mock_models)
-            result = json.loads(tools["split_model"](name="half", source_name="test_box", plane="XY", keep="both"))
+        models = {"box": shape_to_model_entry(Box(40, 30, 20))}
+        tools = make_mcp_and_tools(models)
+        result = json.loads(tools["split_model"](name="half", source_name="box", plane="XY", keep="both"))
 
         assert result["success"] is True
-        assert "half_above" in result["results"]
-        assert "half_below" in result["results"]
+        assert result["results"]["half_above"]["volume"] == 12000
+        assert result["results"]["half_below"]["volume"] == 12000
 
 
 class TestCreateThreadedHole:

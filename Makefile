@@ -1,13 +1,13 @@
-.PHONY: install test test-integration lint format verify run clean list
+.PHONY: install test test-integration lint format verify docs run clean list
 
 install:
 	uv sync
 
 test:
-	uv run pytest -m "not integration" -v
+	uv run pytest
 
 test-integration:
-	uv run pytest -v
+	uv run pytest -m integration -v
 
 lint:
 	uv run ruff check src/ tests/
@@ -16,6 +16,9 @@ format:
 	uv run ruff format src/ tests/
 
 verify: lint test
+
+docs:
+	uv run python scripts/build_docs.py
 
 run:
 	uv run threedp-mcp

@@ -1,47 +1,62 @@
 ---
 name: publish-model
-description: Publish or share a 3D model — upload to GitHub Releases, Thingiverse, MyMiniFactory, Cults3D, or search for existing models. Use when the user wants to share, publish, or find 3D models.
+description: Publish a finished model from the 3dp-mcp-server session to GitHub Releases, Thingiverse, MyMiniFactory, or Cults3D, with a preview image and drawing. Use when the user asks to share, release, upload, or publish a model.
 ---
 
-# Model Publishing & Discovery
+# Publish a model
 
-Help the user publish their 3D models or discover existing models from the community.
+Publishing creates something public under the user's account. **Confirm the
+destination, title, and description with the user before calling any `publish_*`
+tool**, and never publish to more places than they asked for.
 
-## Workflow — Publishing
+## 1. Make sure it is ready
 
-1. Call `list_models` to see available models
-2. Confirm which model and platform the user wants to publish to
-3. Call `export_model` to ensure both STL and STEP files are generated
-4. Optionally call `export_drawing` to generate a technical drawing for the listing
-5. Call the appropriate publish tool
-6. Help the user write a good title, description, and tags
+- `analyze_printability(name)` returns `PRINTABLE`, or the user has accepted the
+  listed issues.
+- The model is in its recommended print orientation (see the print-prep skill).
+- `render_preview(name, ["iso", "iso_back"])` — the PNG is saved in
+  `outputs/<name>/` and makes a usable listing image.
+- Optional: `export_drawing(name, ["front", "top", "right", "iso"])` for a
+  multi-view outline SVG (it has no dimension annotations).
 
-## Workflow — Discovery
+If the model is a remix of someone else's design, check that its licence allows
+redistribution and credit the original in the description.
 
-1. Call `search_models` with the user's query to find existing models
-2. Present results with titles, authors, download counts, and URLs
-3. If the user wants to remix, suggest using `import_model` to bring it into the session
+## 2. Write the listing
 
-## Publishing Tools
+A useful description states what the part is for, its overall dimensions,
+recommended material, layer height, infill, whether supports are needed, and any
+hardware required (screws, inserts, pins). Get print figures from
+`estimate_print`.
 
-| Tool | Platform | Auth Required |
-|------|----------|---------------|
-| `publish_github_release` | GitHub Releases | `gh` CLI or GITHUB_TOKEN |
-| `publish_thingiverse` | Thingiverse | THINGIVERSE_TOKEN env var |
-| `publish_myminifactory` | MyMiniFactory | MYMINIFACTORY_TOKEN env var |
-| `publish_cults3d` | Cults3D | CULTS3D_API_KEY env var |
+## 3. Publish
 
-## Discovery Tools
+Each tool exports the current model itself, so you do not need to export first.
 
-| Tool | Purpose |
-|------|---------|
-| `search_models` | Search Thingiverse for existing models (requires THINGIVERSE_API_KEY) |
+| Destination | Tool | Credentials | Notes |
+|---|---|---|---|
+| GitHub Releases | `publish_github_release(name, repo, tag, description, formats, draft)` | `gh` CLI logged in, or `GITHUB_TOKEN` | `repo` is `owner/repo`; `formats` is a list such as `["stl", "step", "3mf"]`. Use `draft=True` if the user wants to review it first. The tag must not already exist. |
+| Thingiverse | `publish_thingiverse(name, title, description, tags, category, is_wip)` | `THINGIVERSE_TOKEN` (OAuth access token) | Uploads the STL. `is_wip=True` (the default) keeps it marked work-in-progress. |
+| MyMiniFactory | `publish_myminifactory(name, title, description, tags, category_id)` | `MYMINIFACTORY_TOKEN` | Created as a draft; the user adds images and publishes on the site. |
+| Cults3D | `publish_cults3d(name, title, description, tags, license, free, price_cents)` | `CULTS3D_API_KEY` | Creates a draft listing only. The STL must be uploaded by hand at the returned URL. |
 
-## Tips
+`tags` is a list: `["bracket", "raspberry-pi"]`.
 
-- Always export both STL and STEP formats before publishing
-- Suggest descriptive tags for discoverability (material, use case, printer type)
-- Include dimensions and material recommendations in the description
-- Add print settings (layer height, infill, supports) to help other users
-- GitHub Releases is the easiest to set up — just needs `gh` CLI authenticated
-- Generate a `section_view` or `export_drawing` to include as documentation images
+Note that searching Thingiverse uses a different variable
+(`THINGIVERSE_API_KEY`) from publishing to it (`THINGIVERSE_TOKEN`).
+
+## 4. If it fails
+
+- **Missing credentials** — the tool names the environment variable it needs. Tell
+  the user how to set it; it has to be set in the environment the MCP server runs
+  in, and the server restarted. Never ask the user to paste a token into the chat.
+- **HTTP 401/403** — the token is wrong, expired, or lacks upload permission.
+- **Anything else** — report the error text as returned. Do not retry in a loop:
+  a retry after a partial success can create duplicate listings. Check the site
+  first.
+
+## 5. Report
+
+Give the user the URL returned by the tool, what state the listing is in (draft,
+work-in-progress, or live), and what is left for them to do by hand — usually
+adding photos and, for Cults3D, the file itself.

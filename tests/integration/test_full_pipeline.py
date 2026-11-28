@@ -9,18 +9,19 @@ import pytest
 @pytest.fixture
 def server_tools(tmp_path):
     """Set up a fresh server instance with real build123d."""
-    from mcp.server.fastmcp import FastMCP
+    from mcp.server.mcpserver import MCPServer
 
+    from threedp_mcp.helpers import ModelStore
     from threedp_mcp.tools import register_all_tools
 
-    mcp = FastMCP("test-server")
-    models = {}
+    mcp = MCPServer("test-server")
+    models = ModelStore()
     output_dir = str(tmp_path / "outputs")
     os.makedirs(output_dir, exist_ok=True)
 
     registered = {}
 
-    def capture_tool():
+    def capture_tool(**kwargs):
         def decorator(fn):
             registered[fn.__name__] = fn
             return fn

@@ -1,14 +1,16 @@
-"""Community tools — search models on Thingiverse."""
+"""Community tools — search for existing models."""
 
 import json
 import os
 import traceback
-import urllib.parse
-import urllib.request
+
+from mcp.types import ToolAnnotations
 
 
 def register(mcp, models: dict, output_dir: str):
-    @mcp.tool()
+    """Register community tools with the MCP server."""
+
+    @mcp.tool(annotations=ToolAnnotations(read_only_hint=True, open_world_hint=True))
     def search_models(query: str, source: str = "thingiverse", max_results: int = 10) -> str:
         """Search for 3D models on Thingiverse.
 
@@ -35,6 +37,9 @@ def register(mcp, models: dict, output_dir: str):
             )
 
         try:
+            import urllib.parse
+            import urllib.request
+
             encoded_query = urllib.parse.quote(query)
             url = f"https://api.thingiverse.com/search/{encoded_query}?type=things&per_page={max_results}"
             req = urllib.request.Request(url, headers={"Authorization": f"Bearer {api_key}"})

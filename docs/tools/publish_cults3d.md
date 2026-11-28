@@ -1,43 +1,36 @@
-# publish_cults3d
+<!-- Generated from TOOLS.md by scripts/build_docs.py. Do not edit by hand. -->
+
+# `publish_cults3d`
+
+**Category:** Publishing
 
 Create a listing on Cults3D via their GraphQL API.
-
-## Parameters
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
 | `name` | string | Yes | — | Model name (must exist in current session) |
 | `title` | string | Yes | — | Creation title on Cults3D |
 | `description` | string | No | `""` | Creation description (HTML allowed) |
-| `tags` | string | No | `'["3dprinting"]'` | JSON list of tags |
+| `tags` | list | No | `["3dprinting"]` | List of tags |
 | `license` | string | No | `"creative_commons_attribution"` | License type |
 | `free` | bool | No | `true` | Publish as free model |
-| `price_cents` | int | No | `0` | Price in cents (only if `free=false`) |
+| `price_cents` | int | No | `0` | Price in cents (if `free=false`) |
 
-## Authentication
+**Authentication:** Requires `CULTS3D_API_KEY` environment variable (from https://cults3d.com/en/pages/api).
 
-Requires `CULTS3D_API_KEY` environment variable.
+**Note:** Cults3D does not support direct file upload via API. The listing is created as a draft — you must upload files through their web interface.
 
-Get your API key from https://cults3d.com/en/pages/api
-
-## Important Notes
-
-Cults3D requires files to be hosted at a public URL — their API does not accept direct file uploads. This tool creates the listing as a draft. You must then upload the STL file manually through the Cults3D web interface.
-
-## Example
-
+**Example:**
 ```
 publish_cults3d(
     name="bracket",
     title="Adjustable Wall Bracket",
-    description="<p>A parametric wall bracket with M4 mounting holes.</p>",
     tags='["bracket", "wall mount", "functional"]',
     free=true
 )
 ```
 
-## Response
-
+**Response:**
 ```json
 {
   "success": true,
@@ -46,7 +39,17 @@ publish_cults3d(
   "slug": "adjustable-wall-bracket",
   "title": "Adjustable Wall Bracket",
   "status": "draft",
-  "stl_path": "/path/to/outputs/bracket.stl",
-  "note": "Created as draft. Cults3D requires file upload through their web interface..."
+  "stl_path": "/path/to/outputs/bracket/bracket.stl",
+  "note": "Created as draft. Cults3D requires file upload through their web interface or hosting files at a public URL. Upload the STL file manually at the creation URL."
 }
 ```
+
+**Tips:**
+- All publishing tools default to draft/WIP status for safety — review on the platform before going live.
+- The model is re-exported at publish time, so the uploaded file always matches the model as it is now.
+- GitHub Releases is the most reliable option (no OAuth flow, works with `gh` CLI or a PAT).
+- Platforms without APIs (Printables, MakerWorld, Thangs) require manual upload — use `export_model` to get the files.
+
+---
+
+[Back to Tool Index](../README.md)

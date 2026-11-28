@@ -1,15 +1,22 @@
-"""Utility tools — shrinkage compensation, pack models, convert format."""
+"""Utility tools — shrinkage compensation, packing, format conversion."""
 
 import json
 import os
 import traceback
 
-from threedp_mcp.constants import MATERIAL_PROPERTIES
-from threedp_mcp.helpers import shape_to_model_entry
+from threedp_mcp.constants import (
+    MATERIAL_PROPERTIES,
+)
+from threedp_mcp.helpers import (
+    as_list,
+    export_shape,
+    import_shape,
+    shape_to_model_entry,
+)
 
 
 def register(mcp, models: dict, output_dir: str):
-    """Register utility tools with MCP server."""
+    """Register utility tools with the MCP server."""
 
     @mcp.tool()
     def shrinkage_compensation(name: str, source_name: str, material: str = "PLA") -> str:
@@ -64,22 +71,20 @@ def register(mcp, models: dict, output_dir: str):
             return json.dumps({"success": False, "error": str(e), "traceback": traceback.format_exc()}, indent=2)
 
     @mcp.tool()
-    def pack_models(name: str, model_names: str, padding: float = 5.0) -> str:
+    def pack_models(name: str, model_names: str | list[str], padding: float = 5.0) -> str:
         """Arrange multiple models compactly on the build plate for batch printing.
 
         Args:
             name: Name for the packed arrangement
-            model_names: JSON list of model names to pack, e.g. '["part_a", "part_b"]'
+            model_names: List of model names to pack, e.g. ["part_a", "part_b"]. Orient each part first.
             padding: Spacing between parts in mm (default 5.0)
         """
         try:
             from build123d import Compound, pack
 
-            names = json.loads(model_names) if isinstance(model_names, str) else model_names
-
+            names = as_list(model_names)
             if not names:
                 return json.dumps({"success": False, "error": "model_names list is empty"})
-
             shapes = []
             for n in names:
                 if n not in models:
@@ -130,50 +135,20 @@ def register(mcp, models: dict, output_dir: str):
             output_path: Path for the output file (format determined by extension)
         """
         try:
-            if not os.path.exists(input_path):
+            if not os.path.isfile(input_path):
                 return json.dumps({"success": False, "error": f"Input file not found: {input_path}"})
 
             in_ext = os.path.splitext(input_path)[1].lower()
             out_ext = os.path.splitext(output_path)[1].lower()
 
-            # Import
-            if in_ext == ".stl":
-                from build123d import import_stl
-
-                shape = import_stl(input_path)
-            elif in_ext in (".step", ".stp"):
-                from build123d import import_step
-
-                shape = import_step(input_path)
-            elif in_ext == ".brep":
-                from build123d import import_brep
-
-                shape = import_brep(input_path)
-            else:
+            if in_ext not in (".stl", ".3mf", ".step", ".stp", ".brep"):
                 return json.dumps({"success": False, "error": f"Unsupported input format: {in_ext}"})
-
-            # Export
-            os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
-            if out_ext == ".stl":
-                from build123d import export_stl
-
-                export_stl(shape, output_path)
-            elif out_ext in (".step", ".stp"):
-                from build123d import export_step
-
-                export_step(shape, output_path)
-            elif out_ext == ".brep":
-                from build123d import export_brep
-
-                export_brep(shape, output_path)
-            elif out_ext == ".3mf":
-                from build123d import Mesher
-
-                with Mesher() as mesher:
-                    mesher.add_shape(shape)
-                    mesher.write(output_path)
-            else:
+            if out_ext not in (".stl", ".3mf", ".step", ".stp", ".brep"):
                 return json.dumps({"success": False, "error": f"Unsupported output format: {out_ext}"})
+
+            shape = import_shape(input_path)
+            os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
+            export_shape(shape, output_path)
 
             return json.dumps(
                 {

@@ -1,99 +1,85 @@
 ---
 name: modify-model
-description: Modify, transform, or combine 3D models — shell, split, add text, threaded holes, boolean operations, transforms, imports, and 2D views. Use when the user wants to change, combine, hollow, cut, engrave, or visualize an existing model.
+description: Import and modify an existing STL, 3MF, or STEP file with the 3dp-mcp-server tools — resize, cut, hollow, add holes or text, combine with new geometry, or convert formats. Use when the user has a model file, a downloaded design, or wants to find one online and change it.
 ---
 
-# Model Modification & Transformation
+# Modify an existing model
 
-Help the user modify existing 3D models using the modification, transform, and visualization tools.
+## 1. Get the file in
 
-## Available Tools
+- Already on disk: `import_model(name, "/absolute/path/part.stl")`. STL, 3MF, STEP
+  and BREP are supported.
+- Need to find one: `search_models(query)` searches Thingiverse (needs the
+  `THINGIVERSE_API_KEY` environment variable). It returns links; the user
+  downloads the file, then you import it.
+- Only a format change is wanted: `convert_format(input_path, output_path)` does it
+  directly without loading the model into the session.
 
-### Transforms & Combining
-| Tool | Use Case |
-|------|----------|
-| `transform_model` | Scale, rotate, mirror, or translate a model |
-| `combine_models` | Boolean union, subtract, or intersect two models |
-| `import_model` | Import an STL or STEP file from disk |
+Prefer STEP when the user has it. STEP keeps true faces and edges, so fillets,
+face selection, and text placement work. An STL or 3MF is a triangle mesh, and
+every triangle counts as a face: booleans, scaling, splitting, holes and shelling
+work, but `fillet_model` and `chamfer_model` fail on anything curved, and
+operations get slow on meshes with many thousands of triangles.
 
-### Modifications
-| Tool | Use Case |
-|------|----------|
-| `shell_model` | Hollow out a model with uniform wall thickness |
-| `split_model` | Cut a model along XY/XZ/YZ plane |
-| `add_text` | Emboss or deboss text onto a model face |
-| `create_threaded_hole` | Add threaded or heat-set insert holes (M2-M10) |
+## 2. Understand what you imported
 
-### 2D Visualization
-| Tool | Use Case |
-|------|----------|
-| `section_view` | Generate a 2D cross-section as SVG |
-| `export_drawing` | Multi-view 2D technical drawing as SVG |
+1. `measure_model(name)` — check the size. An STL has no units; if the bounding box
+   is 25.4× too small or too large, the file was in inches. Fix with
+   `transform_model(new_name, name, {"scale": 25.4})`.
+2. `render_preview(name, ["iso", "iso_back", "top"])` — find out which way is up
+   and where the features are before cutting anything.
+3. Note the bounding box `min`/`max`. Imported models are rarely centred on the
+   origin, and every position you pass to another tool is in the model's own
+   coordinates. Scaling and rotating happen about the origin, so move the model
+   there first with `transform_model(new_name, name, {"place_on_bed": true})`.
 
-### Utilities
-| Tool | Use Case |
-|------|----------|
-| `pack_models` | Arrange multiple models on build plate for batch printing |
-| `convert_format` | Convert between STL, STEP, 3MF, BREP formats |
+## 3. Modify
 
-## Workflow
+Each modification creates a **new** named model and leaves the source untouched,
+so use a clear chain of names (`part`, `part_scaled`, `part_scaled_hole`).
 
-1. Call `list_models` to see available models in the session
-2. Choose the appropriate modification tool
-3. Apply the modification — most tools create a new model from a source
-4. Call `measure_model` to verify the result
-5. Call `analyze_printability` to confirm the modified model is still printable
+| Goal | Tool |
+|---|---|
+| Resize, rotate, mirror, move | `transform_model(name, source_name, operations)` |
+| Add or remove material | `create_model` for the new geometry, then `combine_models` (`union` / `subtract` / `intersect`) |
+| Cut in two (too big for the bed, or to remove a section) | `split_model(name, source_name, plane, keep)` |
+| Hollow out | `shell_model(name, source_name, thickness, open_faces)` |
+| Screw holes | `create_threaded_hole` |
+| Lettering | `add_text(name, source_name, text, face, font_size, depth, emboss=True/False)` |
+| Soften edges (STEP sources) | `fillet_model`, `chamfer_model` |
 
-## Common Patterns
+`transform_model` operations are one dict, or a list applied in order, each keyed
+by the operation name:
 
-### Hollowing a box into a container
 ```
-1. shell_model(name="box_shell", source_name="my_box", thickness=2.0, open_faces='["top"]')
-```
-
-### Adding mounting holes
-```
-1. create_threaded_hole(name="box_with_holes", source_name="my_box",
-     position='[10, 10, 0]', thread_spec="M3", depth=8)
-```
-
-### Engraving text on a part
-```
-1. add_text(name="labeled_part", source_name="my_part", text="v1.0",
-     face="top", font_size=8, depth=0.5, emboss=False)
+[{"scale": 1.2}, {"rotate": [0, 0, 90]}, {"translate": [0, 0, 5]}]
+{"scale": [1, 1, 1.5]}        non-uniform
+{"mirror": "YZ"}              XY, XZ or YZ
+{"place_on_bed": true}        centre on X/Y, lowest point on Z=0
 ```
 
-### Combining two parts
-```
-1. combine_models(name="assembly", model_a="base", model_b="lid", operation="union")
-```
+`split_model` planes: `"XY"`, `"XZ"`, `"YZ"` cut through the origin; use
+`{"axis": "Z", "offset": 42.5}` to cut elsewhere. The cut has to pass through the
+model, or the tool reports the range it spans. `keep="both"` produces
+`<name>_above` and `<name>_below`.
 
-### Cutting a model in half for easier printing
-```
-1. split_model(name="top_half", source_name="tall_part", plane="XY", keep="above")
-2. split_model(name="bottom_half", source_name="tall_part", plane="XY", keep="below")
-```
+`add_text` centres the text on the outermost face of the named side
+(top/bottom = +Z/−Z, front/back = −Y/+Y, right/left = +X/−X) and it reads upright
+from that side. On a mesh import the "face" is a single triangle, so the text may
+sit off-centre; check the preview.
 
-### Importing and transforming an external STL
-```
-1. import_model(name="imported", file_path="/path/to/part.stl")
-2. transform_model(name="scaled", source_name="imported",
-     operations='[{"type": "scale", "factor": 1.5}]')
-```
+## 4. Check and export
 
-### Generating a technical drawing for documentation
-```
-1. export_drawing(name="my_part", views='["front", "top", "right", "iso"]',
-     page_size="A4")
-```
+Re-run `render_preview` after each significant change — it is the only way to see
+that a cut or hole landed where you meant. Then `analyze_printability`, and
+`export_model(final_name, "stl" | "step" | "3mf")`. Modification tools do not
+export on their own.
 
-## Tips
+Use `delete_model` to drop intermediate models you no longer need in a long
+session; large meshes use a lot of memory.
 
-- `shell_model` requires a watertight solid — run `analyze_printability` first
-- `split_model` is useful for parts exceeding the build volume (256mm on X1C)
-- `add_text` with `emboss=False` creates debossed (engraved) text — better for FDM
-- `transform_model` operations can be chained as a JSON array
-- `combine_models` with "subtract" is how you cut holes, pockets, and slots
-- `section_view` outputs SVG — useful for verifying internal geometry
-- `pack_models` arranges parts with padding for batch prints on one plate
-- `convert_format` output is restricted to the outputs directory for security
+## Licensing
+
+Downloaded models carry a licence. If the user plans to share or sell the remix,
+remind them to check that the original licence allows derivatives (and commercial
+use, if relevant) and to credit the original author.

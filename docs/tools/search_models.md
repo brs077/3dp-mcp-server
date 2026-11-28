@@ -1,3 +1,5 @@
+<!-- Generated from TOOLS.md by scripts/build_docs.py. Do not edit by hand. -->
+
 # `search_models`
 
 **Category:** Community
@@ -27,6 +29,10 @@ Search for publicly shared 3D models on Thingiverse.
 
 ```json
 {
+  "success": true,
+  "query": "raspberry pi 4 case",
+  "source": "thingiverse",
+  "result_count": 2,
   "results": [
     {
       "title": "Raspberry Pi 4 Case with Fan Mount",
